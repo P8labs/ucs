@@ -1,0 +1,281 @@
+#![cfg(unix)]
+
+use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+use tokio::sync::{mpsc, oneshot};
+
+use tokio_stream::wrappers::ReceiverStream;
+
+use tonic::{Code, transport::Server};
+
+use ucs_plugin_protocol::{API_VERSION, MAX_GRPC_MESSAGE_SIZE, v1::*};
+
+use ucs_plugin_protocol::v1::{
+    plugin_host_client::PluginHostClient, plugin_host_server::PluginHostServer,
+};
+
+use ucs_runtime::{
+    connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
+    transport::unix::{UnixSocket, connect},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+struct TestHost {
+    _directory: tempfile::TempDir,
+
+    service: PluginConnectionService,
+
+    client: PluginHostClient<tonic::transport::Channel>,
+
+    shutdown: oneshot::Sender<()>,
+
+    server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+}
+
+impl TestHost {
+    async fn start() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+
+        let path = directory.path().join("plugin.sock");
+
+        let (socket, incoming) = UnixSocket::bind(&path).unwrap();
+
+        let mut config = ConnectionConfig::new("org.ucs.echo", "/data");
+
+        config.handshake_timeout = Duration::from_secs(1);
+
+        let service = PluginConnectionService::new(config);
+
+        let grpc_service = PluginHostServer::new(service.clone())
+            .max_decoding_message_size(MAX_GRPC_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE);
+
+        let (shutdown, shutdown_rx) = oneshot::channel();
+
+        let server = tokio::spawn(async move {
+            let _socket = socket;
+
+            Server::builder()
+                .add_service(grpc_service)
+                .serve_with_incoming_shutdown(incoming, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        let channel = connect(&path).await.unwrap();
+
+        let client = PluginHostClient::new(channel)
+            .max_decoding_message_size(MAX_GRPC_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE);
+
+        Self {
+            _directory: directory,
+            service,
+            client,
+            shutdown,
+            server,
+        }
+    }
+
+    async fn stop(self) {
+        drop(self.client);
+
+        let _ = self.shutdown.send(());
+
+        tokio::time::timeout(TIMEOUT, self.server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn hello(plugin_id: &str, versions: Vec<u32>) -> PluginEnvelope {
+    PluginEnvelope {
+        payload: Some(plugin_envelope::Payload::Hello(PluginHello {
+            info: Some(PluginInfo {
+                id: plugin_id.into(),
+
+                name: "Echo".into(),
+
+                version: "0.1.0".into(),
+
+                description: "Test plugin".into(),
+
+                implementation_language: "rust".into(),
+            }),
+
+            supported_api_versions: versions,
+
+            capabilities: vec![Capability::SendText as i32, Capability::ReceiveText as i32],
+        })),
+    }
+}
+
+fn initialize_response(correlation_id: String) -> PluginEnvelope {
+    PluginEnvelope {
+        payload: Some(plugin_envelope::Payload::Response(PluginResponse {
+            correlation_id,
+
+            response: Some(plugin_response::Response::Initialize(InitializeResponse {
+                accepted: true,
+
+                error_message: String::new(),
+            })),
+        })),
+    }
+}
+
+fn ready() -> PluginEnvelope {
+    PluginEnvelope {
+        payload: Some(plugin_envelope::Payload::Ready(PluginReady {})),
+    }
+}
+
+async fn wait_for_state(service: &PluginConnectionService, expected: ConnectionState) {
+    let mut state = service.subscribe_state();
+
+    tokio::time::timeout(TIMEOUT, state.wait_for(|current| *current == expected))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn successful_plugin_handshake() {
+    let mut host = TestHost::start().await;
+
+    let (tx, rx) = mpsc::channel(8);
+
+    tx.send(hello("org.ucs.echo", vec![API_VERSION]))
+        .await
+        .unwrap();
+
+    let mut inbound = host
+        .client
+        .open_stream(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let envelope = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let Some(host_envelope::Payload::Command(command)) = envelope.payload else {
+        panic!("Expected initialization command");
+    };
+
+    let Some(host_command::Command::Initialize(init)) = command.command else {
+        panic!("Expected InitializeRequest");
+    };
+
+    assert_eq!(init.api_version, API_VERSION,);
+
+    tx.send(initialize_response(command.correlation_id))
+        .await
+        .unwrap();
+
+    tx.send(ready()).await.unwrap();
+
+    wait_for_state(&host.service, ConnectionState::Ready).await;
+
+    drop(tx);
+    drop(inbound);
+
+    wait_for_state(&host.service, ConnectionState::Disconnected).await;
+
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_unexpected_plugin_id() {
+    let mut host = TestHost::start().await;
+
+    let (tx, rx) = mpsc::channel(8);
+
+    tx.send(hello("org.ucs.other", vec![API_VERSION]))
+        .await
+        .unwrap();
+
+    let mut inbound = host
+        .client
+        .open_stream(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let error = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(error.code(), Code::PermissionDenied,);
+
+    drop(tx);
+    drop(inbound);
+
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_incompatible_api_version() {
+    let mut host = TestHost::start().await;
+
+    let (tx, rx) = mpsc::channel(8);
+
+    tx.send(hello("org.ucs.echo", vec![999])).await.unwrap();
+
+    let mut inbound = host
+        .client
+        .open_stream(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let error = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(error.code(), Code::FailedPrecondition,);
+
+    drop(tx);
+    drop(inbound);
+
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_ready_before_hello() {
+    let mut host = TestHost::start().await;
+
+    let (tx, rx) = mpsc::channel(8);
+
+    tx.send(ready()).await.unwrap();
+
+    let mut inbound = host
+        .client
+        .open_stream(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let error = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(error.code(), Code::InvalidArgument,);
+
+    drop(tx);
+    drop(inbound);
+
+    host.stop().await;
+}
