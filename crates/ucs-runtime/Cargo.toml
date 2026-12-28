@@ -1,0 +1,20 @@
+[package]
+name = "ucs-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-plugin-protocol.workspace = true
+
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tower.workspace = true
+hyper-util.workspace = true
+
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+uuid.workspace = true

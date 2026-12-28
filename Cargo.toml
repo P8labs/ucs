@@ -37,8 +37,16 @@ tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 
+tokio-stream = { version = "0.1", features = ["net"] }
+tower = { version = "0.5", features = ["util"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+
+# Testing
+tempfile = "3"
+
 
 ucs-protocol = { path = "crates/ucs-protocol" }
+ucs-runtime = { path = "crates/ucs-runtime" }
 ucs-crypto = { path = "crates/ucs-crypto" }
 ucs-client = { path = "crates/ucs-client" }
 ucs-models = { path = "crates/ucs-models" }
