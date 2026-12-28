@@ -1,0 +1,11 @@
+[package]
+name = "ucs-models"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ciborium.workspace = true
