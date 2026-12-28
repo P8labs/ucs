@@ -14,14 +14,14 @@ use ucs_plugin_protocol::v1::{
     plugin_host_server::PluginHost, plugin_response::Response as CommandResponse,
 };
 
-use crate::{RuntimeError, RuntimeResult, dispatcher::CommandDispatcher};
+use crate::{RuntimeError, RuntimeResult, dispatcher::CommandDispatcher, security::InstanceAuth};
 
 use super::{ConnectionConfig, ConnectionState, handshake::perform_handshake};
 
 #[derive(Clone)]
 pub struct PluginConnectionService {
     config: Arc<ConnectionConfig>,
-
+    auth: Arc<InstanceAuth>,
     state: watch::Sender<ConnectionState>,
     dispatcher: Arc<Mutex<Option<CommandDispatcher>>>,
 
@@ -29,11 +29,12 @@ pub struct PluginConnectionService {
 }
 
 impl PluginConnectionService {
-    pub fn new(config: ConnectionConfig) -> Self {
+    pub fn new(config: ConnectionConfig, auth: InstanceAuth) -> Self {
         let (state, _) = watch::channel(ConnectionState::AwaitingHello);
 
         Self {
             config: Arc::new(config),
+            auth: Arc::new(auth),
             dispatcher: Arc::new(Mutex::new(None)),
             state,
 
@@ -103,6 +104,8 @@ impl PluginHost for PluginConnectionService {
         &self,
         request: Request<Streaming<PluginEnvelope>>,
     ) -> Result<Response<Self::OpenStreamStream>, Status> {
+        self.auth.verify(request.metadata())?;
+
         if self
             .connected
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

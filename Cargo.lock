@@ -1465,9 +1465,12 @@ dependencies = [
 name = "ucs-runtime"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "hyper-util",
+ "rand_core",
  "semver",
  "serde",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1479,6 +1482,7 @@ dependencies = [
  "ucs-models",
  "ucs-plugin-protocol",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

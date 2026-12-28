@@ -14,6 +14,7 @@ use ucs_plugin_protocol::v1::{
     plugin_host_client::PluginHostClient, plugin_host_server::PluginHostServer,
 };
 
+use ucs_runtime::security::{InstanceAuth, InstanceToken};
 use ucs_runtime::{
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     transport::unix::{UnixSocket, connect},
@@ -23,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 struct TestHost {
     _directory: tempfile::TempDir,
-
+    auth: InstanceAuth,
     service: PluginConnectionService,
 
     client: PluginHostClient<tonic::transport::Channel>,
@@ -47,8 +48,9 @@ impl TestHost {
 
         config.handshake_timeout = Duration::from_secs(1);
 
-        let service = PluginConnectionService::new(config);
+        let auth = InstanceAuth::new(config.instance_id, InstanceToken::generate().unwrap());
 
+        let service = PluginConnectionService::new(config, auth.clone());
         let grpc_service = PluginHostServer::new(service.clone())
             .max_decoding_message_size(MAX_GRPC_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE);
@@ -78,6 +80,7 @@ impl TestHost {
             client,
             shutdown,
             server,
+            auth,
         }
     }
 
@@ -91,6 +94,14 @@ impl TestHost {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    fn authenticated_request<T>(&self, stream: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(stream);
+
+        self.auth.attach(request.metadata_mut()).unwrap();
+
+        request
     }
 }
 
@@ -155,12 +166,8 @@ async fn successful_plugin_handshake() {
         .await
         .unwrap();
 
-    let mut inbound = host
-        .client
-        .open_stream(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
+    let request = host.authenticated_request(ReceiverStream::new(rx));
+    let mut inbound = host.client.open_stream(request).await.unwrap().into_inner();
 
     let envelope = tokio::time::timeout(TIMEOUT, inbound.message())
         .await
@@ -254,12 +261,8 @@ async fn rejects_unexpected_plugin_id() {
         .await
         .unwrap();
 
-    let mut inbound = host
-        .client
-        .open_stream(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
+    let request = host.authenticated_request(ReceiverStream::new(rx));
+    let mut inbound = host.client.open_stream(request).await.unwrap().into_inner();
 
     let error = tokio::time::timeout(TIMEOUT, inbound.message())
         .await
@@ -282,12 +285,8 @@ async fn rejects_incompatible_api_version() {
 
     tx.send(hello("org.ucs.echo", vec![999])).await.unwrap();
 
-    let mut inbound = host
-        .client
-        .open_stream(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
+    let request = host.authenticated_request(ReceiverStream::new(rx));
+    let mut inbound = host.client.open_stream(request).await.unwrap().into_inner();
 
     let error = tokio::time::timeout(TIMEOUT, inbound.message())
         .await
@@ -310,12 +309,8 @@ async fn rejects_ready_before_hello() {
 
     tx.send(ready()).await.unwrap();
 
-    let mut inbound = host
-        .client
-        .open_stream(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
+    let request = host.authenticated_request(ReceiverStream::new(rx));
+    let mut inbound = host.client.open_stream(request).await.unwrap().into_inner();
 
     let error = tokio::time::timeout(TIMEOUT, inbound.message())
         .await
@@ -326,6 +321,92 @@ async fn rejects_ready_before_hello() {
 
     drop(tx);
     drop(inbound);
+
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_unauthenticated_connection() {
+    let mut host = TestHost::start().await;
+
+    let (_tx, rx) = mpsc::channel::<PluginEnvelope>(8);
+
+    let result = tokio::time::timeout(TIMEOUT, host.client.open_stream(ReceiverStream::new(rx)))
+        .await
+        .unwrap();
+
+    match result {
+        Err(error) => {
+            assert_eq!(error.code(), Code::Unauthenticated,);
+        }
+
+        Ok(_) => {
+            panic!("Unauthenticated connection accepted");
+        }
+    }
+
+    assert_eq!(host.service.state(), ConnectionState::AwaitingHello,);
+
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn unauthorized_request_does_not_reserve_slot() {
+    let mut host = TestHost::start().await;
+
+    let (_invalid_tx, invalid_rx) = mpsc::channel::<PluginEnvelope>(8);
+
+    let result = tokio::time::timeout(
+        TIMEOUT,
+        host.client.open_stream(ReceiverStream::new(invalid_rx)),
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        result,
+
+        Err(error)
+            if error.code()
+                == Code::Unauthenticated
+    ));
+
+    let (tx, rx) = mpsc::channel(8);
+
+    tx.send(hello("org.ucs.echo", vec![API_VERSION]))
+        .await
+        .unwrap();
+
+    let request = host.authenticated_request(ReceiverStream::new(rx));
+
+    let mut inbound = tokio::time::timeout(TIMEOUT, host.client.open_stream(request))
+        .await
+        .unwrap()
+        .unwrap()
+        .into_inner();
+
+    let envelope = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let Some(host_envelope::Payload::Command(command)) = envelope.payload else {
+        panic!("Expected initialize command");
+    };
+
+    tx.send(initialize_response(command.correlation_id))
+        .await
+        .unwrap();
+
+    tx.send(ready()).await.unwrap();
+
+    wait_for_state(&host.service, ConnectionState::Ready).await;
+
+    drop(tx);
+    drop(inbound);
+
+    wait_for_state(&host.service, ConnectionState::Disconnected).await;
 
     host.stop().await;
 }

@@ -42,6 +42,7 @@ tonic-prost-build = "0.14"
 tokio-stream = { version = "0.1", features = ["net"] }
 tower = { version = "0.5", features = ["util"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+subtle = "2.6"
 
 # Testing
 tempfile = "3"

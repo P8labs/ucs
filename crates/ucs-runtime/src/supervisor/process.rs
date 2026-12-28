@@ -24,6 +24,7 @@ use crate::{
     RuntimeError, RuntimeResult,
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     manifest::LoadedPlugin,
+    security::{InstanceAuth, InstanceToken},
     transport::unix::UnixSocket,
 };
 
@@ -112,7 +113,11 @@ impl PluginProcess {
 
         let host_version = connection_config.host_version.clone();
 
-        let service = PluginConnectionService::new(connection_config);
+        let token = InstanceToken::generate()?;
+        let token_hex = token.to_hex();
+        let auth = InstanceAuth::new(connection_config.instance_id, token);
+
+        let service = PluginConnectionService::new(connection_config, auth);
 
         let (socket, incoming) = UnixSocket::bind(&socket_path)?;
 
@@ -135,12 +140,16 @@ impl PluginProcess {
             .env("UCS_SOCKET_PATH", &socket_path)
             .env("UCS_DATA_DIR", &data_directory)
             .env("UCS_HOST_VERSION", &host_version)
+            .env("UCS_INSTANCE_TOKEN", token_hex.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
 
         let child = command.spawn()?;
+
+        drop(command);
+        drop(token_hex);
 
         let server_task = tokio::spawn(async move {
             let _socket = socket;

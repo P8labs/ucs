@@ -4,6 +4,11 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Failed to generate authentication token")]
+    TokenGenerationFailed,
+
+    #[error("Invalid authentication token")]
+    InvalidToken,
     #[error("Plugin is already registered")]
     PluginAlreadyRegistered,
 
