@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/capability.proto";
+
+message PluginInfo {
+  string id = 1;
+  string name = 2;
+  string version = 3;
+  string description = 4;
+  string implementation_language = 5;
+}
+
+message PluginHello {
+  PluginInfo info = 1;
+
+  repeated uint32 supported_api_versions = 2;
+
+  repeated Capability capabilities = 3;
+}
+
+message InitializeRequest {
+  uint32 api_version = 1;
+
+  string instance_id = 2;
+
+  string host_version = 3;
+
+  string data_directory = 4;
+}
+
+message InitializeResponse {
+  bool accepted = 1;
+
+  string error_message = 2;
+}
+
+message PluginReady {}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool healthy = 1;
+
+  uint64 uptime_seconds = 2;
+
+  string detail = 3;
+}
+
+message ShutdownRequest {
+  string reason = 1;
+
+  uint32 grace_period_ms = 2;
+}
+
+message ShutdownResponse {
+  bool accepted = 1;
+}
