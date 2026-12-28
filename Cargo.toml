@@ -32,8 +32,18 @@ sqlx = { version = "0.8", default-features = false, features = [
     "sqlite",
 ] }
 
+prost = "0.14"
+tonic = { version = "0.14", features = ["transport"] }
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+
+
 ucs-protocol = { path = "crates/ucs-protocol" }
 ucs-crypto = { path = "crates/ucs-crypto" }
 ucs-client = { path = "crates/ucs-client" }
 ucs-models = { path = "crates/ucs-models" }
+ucs-plugin-protocol = { path = "crates/ucs-plugin-protocol" }
+
+
+
 
