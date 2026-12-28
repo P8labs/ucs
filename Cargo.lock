@@ -1414,6 +1414,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ucs-runtime"
+version = "0.1.0"
+dependencies = [
+ "hyper-util",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+ "tracing",
+ "ucs-plugin-protocol",
+ "uuid",
+]
+
+[[package]]
 name = "ucs-terminal"
 version = "0.1.0"
 dependencies = [
