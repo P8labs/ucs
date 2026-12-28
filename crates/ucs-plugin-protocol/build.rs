@@ -5,6 +5,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "../../proto/ucs/plugin/v1/plugin.proto",
         "../../proto/ucs/plugin/v1/lifecycle.proto",
         "../../proto/ucs/plugin/v1/capability.proto",
+        "../../proto/ucs/plugin/v1/account.proto",
+        "../../proto/ucs/plugin/v1/auth.proto",
     ];
 
     println!("cargo:rerun-if-changed={proto_root}");

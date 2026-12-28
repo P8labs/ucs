@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/capability.proto";
+
+enum AccountStatus {
+  ACCOUNT_STATUS_UNSPECIFIED = 0;
+
+  ACCOUNT_STATUS_DISCONNECTED = 1;
+  ACCOUNT_STATUS_CONNECTING = 2;
+  ACCOUNT_STATUS_AUTHENTICATION_REQUIRED = 3;
+  ACCOUNT_STATUS_CONNECTED = 4;
+  ACCOUNT_STATUS_RECONNECTING = 5;
+  ACCOUNT_STATUS_ERROR = 6;
+}
+
+message Account {
+  string id = 1;
+
+  string plugin_id = 2;
+
+  string display_name = 3;
+
+  optional string external_id = 4;
+
+  AccountStatus status = 5;
+
+  repeated Capability capabilities = 6;
+}
+
+message ConnectAccountRequest {
+  string account_id = 1;
+
+  string display_name = 2;
+}
+
+message RestoreAccountRequest {
+  string account_id = 1;
+}
+
+message DisconnectAccountRequest {
+  string account_id = 1;
+}
+
+message RemoveAccountRequest {
+  string account_id = 1;
+}
+
+message AccountOperationResponse {
+  string account_id = 1;
+
+  bool accepted = 2;
+
+  optional string error_message = 3;
+}
+
+message AccountUpdated {
+  Account account = 1;
+}
+
+message AccountStatusChanged {
+  string account_id = 1;
+
+  AccountStatus status = 2;
+
+  optional string reason = 3;
+}
