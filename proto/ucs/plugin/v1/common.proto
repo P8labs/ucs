@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+message Source {
+  string plugin_id = 1;
+  string account_id = 2;
+}
+
+message ConversationId {
+  Source source = 1;
+  string external_id = 2;
+}
+
+message MessageId {
+  ConversationId conversation = 1;
+  string external_id = 2;
+}
+
+message Participant {
+  string external_id = 1;
+  optional string display_name = 2;
+}

@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/common.proto";
+
+enum ConversationKind {
+  CONVERSATION_KIND_UNSPECIFIED = 0;
+
+  CONVERSATION_KIND_DIRECT = 1;
+  CONVERSATION_KIND_GROUP = 2;
+  CONVERSATION_KIND_CHANNEL = 3;
+  CONVERSATION_KIND_UNKNOWN = 4;
+}
+
+message Conversation {
+  ConversationId id = 1;
+
+  string title = 2;
+
+  ConversationKind kind = 3;
+
+  optional uint32 unread_count = 4;
+
+  optional int64 last_activity = 5;
+}
+
+message ListConversationsRequest {
+  string account_id = 1;
+
+  optional string cursor = 2;
+
+  uint32 limit = 3;
+}
+
+message ListConversationsResponse {
+  repeated Conversation conversations = 1;
+
+  optional string next_cursor = 2;
+}
