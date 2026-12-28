@@ -1,0 +1,15 @@
+[package]
+name = "ucs-relay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-protocol.workspace = true
+
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

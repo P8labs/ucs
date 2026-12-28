@@ -1,0 +1,76 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const PROTOCOL_VERSION: u8 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Packet<T> {
+    pub version: u8,
+    pub body: T,
+}
+
+impl<T> Packet<T> {
+    pub fn new(body: T) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            body,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ClientPacket {
+    Hello { address: String },
+
+    Connect { address: String },
+
+    Accept { request_id: Uuid },
+
+    Reject { request_id: Uuid },
+
+    Data { session_id: Uuid, payload: Vec<u8> },
+
+    Disconnect { session_id: Uuid },
+
+    Ping { nonce: u64 },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum RelayPacket {
+    Welcome {
+        address: String,
+    },
+
+    IncomingRequest {
+        request_id: Uuid,
+        from: String,
+    },
+
+    SessionCreated {
+        session_id: Uuid,
+        peer: String,
+        initiator: bool,
+    },
+
+    RequestRejected {
+        request_id: Uuid,
+    },
+
+    Data {
+        session_id: Uuid,
+        payload: Vec<u8>,
+    },
+
+    SessionClosed {
+        session_id: Uuid,
+    },
+
+    Pong {
+        nonce: u64,
+    },
+
+    Error {
+        code: u16,
+        message: String,
+    },
+}

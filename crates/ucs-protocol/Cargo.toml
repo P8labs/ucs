@@ -1,0 +1,12 @@
+[package]
+name = "ucs-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+ciborium.workspace = true
+bytes.workspace = true
+tokio-util.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

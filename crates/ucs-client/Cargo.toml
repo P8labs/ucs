@@ -1,0 +1,12 @@
+[package]
+name = "ucs-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

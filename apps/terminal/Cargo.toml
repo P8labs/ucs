@@ -1,0 +1,11 @@
+[package]
+name = "ucs-terminal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-client.workspace = true
+ucs-protocol.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+uuid.workspace = true

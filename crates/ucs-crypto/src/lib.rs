@@ -1,0 +1,8 @@
+pub mod auth;
+pub mod error;
+pub mod identity;
+pub mod storage;
+
+pub use error::{CryptoError, CryptoResult};
+pub use identity::Identity;
+pub use storage::IdentityStore;
