@@ -24,7 +24,7 @@ use crate::{
     RuntimeError, RuntimeResult,
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     manifest::LoadedPlugin,
-    security::{InstanceAuth, InstanceToken},
+    security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval},
     transport::unix::UnixSocket,
 };
 
@@ -81,14 +81,20 @@ fn create_runtime_directory(root: &Path) -> RuntimeResult<TempDir> {
 }
 
 impl PluginProcess {
-    pub async fn spawn(plugin: &LoadedPlugin, config: SupervisorConfig) -> RuntimeResult<Self> {
+    pub async fn spawn(
+        plugin: &LoadedPlugin,
+        approval: &PluginApproval,
+        config: SupervisorConfig,
+    ) -> RuntimeResult<Self> {
+        let policy = AuthorizationPolicy::new(&plugin.manifest, approval)?;
+
         let runtime_directory = create_runtime_directory(&config.runtime_directory)?;
 
         let socket_path = runtime_directory.path().join("ipc.sock");
 
         let plugin_id = plugin.manifest.plugin.id.clone();
 
-        let (data_directory, ephemeral_data) = if plugin.manifest.permissions.persistent_storage {
+        let (data_directory, ephemeral_data) = if policy.permissions().persistent_storage {
             let path = ensure_private_directory(&config.data_directory.join(&plugin_id))?;
 
             (path, None)
@@ -117,7 +123,7 @@ impl PluginProcess {
         let token_hex = token.to_hex();
         let auth = InstanceAuth::new(connection_config.instance_id, token);
 
-        let service = PluginConnectionService::new(connection_config, auth);
+        let service = PluginConnectionService::new(connection_config, auth, policy);
 
         let (socket, incoming) = UnixSocket::bind(&socket_path)?;
 

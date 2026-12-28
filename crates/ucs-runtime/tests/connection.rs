@@ -14,7 +14,9 @@ use ucs_plugin_protocol::v1::{
     plugin_host_client::PluginHostClient, plugin_host_server::PluginHostServer,
 };
 
-use ucs_runtime::security::{InstanceAuth, InstanceToken};
+use ucs_models::Capability as ModelCapability;
+use ucs_runtime::manifest::parse_manifest;
+use ucs_runtime::security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval};
 use ucs_runtime::{
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     transport::unix::{UnixSocket, connect},
@@ -47,10 +49,37 @@ impl TestHost {
         let mut config = ConnectionConfig::new("org.ucs.echo", "/data");
 
         config.handshake_timeout = Duration::from_secs(1);
+        let manifest = parse_manifest(
+            r#"
+manifest_version = 1
+
+[plugin]
+id = "org.ucs.echo"
+name = "Echo"
+version = "0.1.0"
+api_versions = [1]
+
+[runtime]
+type = "native"
+entrypoint = "ucs-echo"
+
+[capabilities]
+provides = ["send_text", "receive_text"]
+"#,
+        )
+        .unwrap();
+
+        let mut approval = PluginApproval::denied(&manifest);
+
+        approval
+            .capabilities
+            .extend([ModelCapability::SendText, ModelCapability::ReceiveText]);
+
+        let policy = AuthorizationPolicy::new(&manifest, &approval).unwrap();
 
         let auth = InstanceAuth::new(config.instance_id, InstanceToken::generate().unwrap());
 
-        let service = PluginConnectionService::new(config, auth.clone());
+        let service = PluginConnectionService::new(config, auth.clone(), policy);
         let grpc_service = PluginHostServer::new(service.clone())
             .max_decoding_message_size(MAX_GRPC_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE);

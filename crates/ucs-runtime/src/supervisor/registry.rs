@@ -4,6 +4,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     RuntimeError, RuntimeResult, connection::PluginConnectionService, manifest::LoadedPlugin,
+    security::PluginApproval,
 };
 
 use super::{PluginStatus, SupervisorConfig, worker::PluginWorker};
@@ -16,7 +17,7 @@ struct WorkerHandle {
 
 struct RegisteredPlugin {
     plugin: LoadedPlugin,
-
+    approval: PluginApproval,
     status: watch::Sender<PluginStatus>,
 
     connection: watch::Sender<Option<PluginConnectionService>>,
@@ -39,7 +40,13 @@ impl PluginSupervisor {
         }
     }
 
-    pub fn register(&mut self, plugin: LoadedPlugin) -> RuntimeResult<()> {
+    pub fn register(
+        &mut self,
+        plugin: LoadedPlugin,
+        approval: PluginApproval,
+    ) -> RuntimeResult<()> {
+        approval.validate(&plugin.manifest)?;
+
         let id = plugin.manifest.plugin.id.clone();
 
         if self.plugins.contains_key(&id) {
@@ -54,6 +61,8 @@ impl PluginSupervisor {
             id,
             RegisteredPlugin {
                 plugin,
+
+                approval,
 
                 status,
 
@@ -99,7 +108,7 @@ impl PluginSupervisor {
 
         let worker = PluginWorker {
             plugin: entry.plugin.clone(),
-
+            approval: entry.approval.clone(),
             config: self.config.clone(),
 
             status: entry.status.clone(),

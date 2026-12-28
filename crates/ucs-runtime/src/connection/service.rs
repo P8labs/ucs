@@ -14,7 +14,11 @@ use ucs_plugin_protocol::v1::{
     plugin_host_server::PluginHost, plugin_response::Response as CommandResponse,
 };
 
-use crate::{RuntimeError, RuntimeResult, dispatcher::CommandDispatcher, security::InstanceAuth};
+use crate::{
+    RuntimeError, RuntimeResult,
+    dispatcher::CommandDispatcher,
+    security::{AuthorizationPolicy, InstanceAuth},
+};
 
 use super::{ConnectionConfig, ConnectionState, handshake::perform_handshake};
 
@@ -24,21 +28,21 @@ pub struct PluginConnectionService {
     auth: Arc<InstanceAuth>,
     state: watch::Sender<ConnectionState>,
     dispatcher: Arc<Mutex<Option<CommandDispatcher>>>,
-
+    policy: Arc<Mutex<AuthorizationPolicy>>,
     connected: Arc<AtomicBool>,
 }
 
 impl PluginConnectionService {
-    pub fn new(config: ConnectionConfig, auth: InstanceAuth) -> Self {
+    pub fn new(config: ConnectionConfig, auth: InstanceAuth, policy: AuthorizationPolicy) -> Self {
         let (state, _) = watch::channel(ConnectionState::AwaitingHello);
 
         Self {
             config: Arc::new(config),
             auth: Arc::new(auth),
-            dispatcher: Arc::new(Mutex::new(None)),
+            policy: Arc::new(Mutex::new(policy)),
             state,
-
             connected: Arc::new(AtomicBool::new(false)),
+            dispatcher: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -54,19 +58,35 @@ impl PluginConnectionService {
 impl PluginConnectionService {
     pub async fn send_command(&self, command: Command) -> RuntimeResult<CommandResponse> {
         let dispatcher = {
-            let slot = self
-                .dispatcher
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let slot = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner());
 
             if self.state() != ConnectionState::Ready {
                 return Err(RuntimeError::NotReady);
             }
 
-            slot.clone().ok_or(RuntimeError::NotReady)?
+            let dispatcher = slot.clone().ok_or(RuntimeError::NotReady)?;
+
+            self.policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .authorize_command(&command)?;
+
+            dispatcher
         };
 
         dispatcher.send_command(command).await
+    }
+
+    pub fn effective_capabilities(&self) -> std::collections::HashSet<ucs_models::Capability> {
+        if self.state() != ConnectionState::Ready {
+            return Default::default();
+        }
+
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effective_capabilities()
+            .clone()
     }
 }
 
@@ -130,6 +150,7 @@ impl PluginHost for PluginConnectionService {
 
         let state = self.state.clone();
         let dispatcher_slot = self.dispatcher.clone();
+        let policy = self.policy.clone();
 
         tokio::spawn(async move {
             let _guard = guard;
@@ -153,6 +174,23 @@ impl PluginHost for PluginConnectionService {
                     return;
                 }
             };
+
+            let negotiation = {
+                policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .negotiate(&handshake.capabilities)
+            };
+
+            if negotiation.is_err() {
+                let _ = tx
+                    .send(Err(Status::permission_denied(
+                        "Plugin capability negotiation failed",
+                    )))
+                    .await;
+
+                return;
+            }
 
             let dispatcher = CommandDispatcher::new(
                 tx.clone(),
@@ -184,44 +222,60 @@ impl PluginHost for PluginConnectionService {
                 };
 
                 match message {
-                    Ok(Some(envelope)) => {
-                        match envelope.payload {
-                            Some(plugin_envelope::Payload::Response(response)) => {
-                                match dispatcher.handle_response(response) {
-                                    Ok(true) => {}
+                    Ok(Some(envelope)) => match envelope.payload {
+                        Some(plugin_envelope::Payload::Response(response)) => {
+                            match dispatcher.handle_response(response) {
+                                Ok(true) => {}
 
-                                    Ok(false) => {
-                                        tracing::debug!("Ignoring unmatched plugin response",);
-                                    }
+                                Ok(false) => {
+                                    tracing::debug!("Ignoring unmatched plugin response",);
+                                }
 
-                                    Err(_) => {
-                                        let _ = tx
-                                            .send(Err(Status::invalid_argument(
-                                                "Invalid command response",
-                                            )))
-                                            .await;
+                                Err(_) => {
+                                    let _ = tx
+                                        .send(Err(Status::invalid_argument(
+                                            "Invalid command response",
+                                        )))
+                                        .await;
 
-                                        break;
-                                    }
+                                    break;
                                 }
                             }
-                            Some(plugin_envelope::Payload::Event(_)) => {
-                                // Event routing will be
-                                // implemented later.
-                                tracing::debug!("Plugin event received",);
-                            }
+                        }
+                        Some(plugin_envelope::Payload::Event(event)) => {
+                            let authorization = {
+                                let policy = policy.lock().unwrap_or_else(|e| e.into_inner());
 
-                            _ => {
+                                match event.event.as_ref() {
+                                    Some(event) => policy.authorize_event(event),
+
+                                    None => {
+                                        Err(RuntimeError::Protocol("Missing plugin event".into()))
+                                    }
+                                }
+                            };
+
+                            if authorization.is_err() {
                                 let _ = tx
-                                    .send(Err(Status::invalid_argument(
-                                        "Unexpected plugin envelope",
+                                    .send(Err(Status::permission_denied(
+                                        "Unauthorized plugin event",
                                     )))
                                     .await;
 
                                 break;
                             }
+
+                            tracing::debug!("Authorized plugin event received");
                         }
-                    }
+
+                        _ => {
+                            let _ = tx
+                                .send(Err(Status::invalid_argument("Unexpected plugin envelope")))
+                                .await;
+
+                            break;
+                        }
+                    },
 
                     Ok(None) => break,
 

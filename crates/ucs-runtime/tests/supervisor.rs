@@ -5,6 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use ucs_runtime::{
     RuntimeError,
     manifest::{LoadedPlugin, load_plugin},
+    security::PluginApproval,
     supervisor::{PluginProcess, SupervisorConfig},
 };
 
@@ -56,8 +57,8 @@ async fn detects_early_process_exit() {
     let root = tempfile::tempdir().unwrap();
 
     let plugin = create_plugin(root.path(), "#!/bin/sh\nexit 1\n");
-
-    let result = PluginProcess::spawn(&plugin, config(root.path())).await;
+    let approval = PluginApproval::denied(&plugin.manifest);
+    let result = PluginProcess::spawn(&plugin, &approval, config(root.path())).await;
 
     assert!(matches!(result, Err(RuntimeError::EarlyProcessExit)));
 }
@@ -67,8 +68,8 @@ async fn enforces_startup_timeout() {
     let root = tempfile::tempdir().unwrap();
 
     let plugin = create_plugin(root.path(), "#!/bin/sh\nexec /bin/sleep 60\n");
-
-    let result = PluginProcess::spawn(&plugin, config(root.path())).await;
+    let approval = PluginApproval::denied(&plugin.manifest);
+    let result = PluginProcess::spawn(&plugin, &approval, config(root.path())).await;
 
     assert!(matches!(result, Err(RuntimeError::StartupTimeout)));
 }
@@ -82,8 +83,8 @@ async fn cleans_up_failed_instance() {
     let config = config(root.path());
 
     let runtime_directory = config.runtime_directory.clone();
-
-    let result = PluginProcess::spawn(&plugin, config).await;
+    let approval = PluginApproval::denied(&plugin.manifest);
+    let result = PluginProcess::spawn(&plugin, &approval, config).await;
 
     assert!(result.is_err());
 
@@ -95,8 +96,8 @@ async fn rejects_invalid_executable() {
     let root = tempfile::tempdir().unwrap();
 
     let plugin = create_plugin(root.path(), "invalid executable format");
-
-    let result = PluginProcess::spawn(&plugin, config(root.path())).await;
+    let approval = PluginApproval::denied(&plugin.manifest);
+    let result = PluginProcess::spawn(&plugin, &approval, config(root.path())).await;
 
     assert!(matches!(result, Err(RuntimeError::Io(_))));
 }
@@ -108,10 +109,10 @@ async fn runtime_directory_is_private() {
     let plugin = create_plugin(root.path(), "#!/bin/sh\nexit 1\n");
 
     let config = config(root.path());
-
+    let approval = PluginApproval::denied(&plugin.manifest);
     let runtime_directory = config.runtime_directory.clone();
 
-    let _ = PluginProcess::spawn(&plugin, config).await;
+    let _ = PluginProcess::spawn(&plugin, &approval, config).await;
 
     let permissions = fs::metadata(runtime_directory)
         .unwrap()

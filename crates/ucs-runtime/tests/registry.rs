@@ -5,6 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use ucs_runtime::{
     RuntimeError,
     manifest::{LoadedPlugin, RestartConfig, RestartPolicy, load_plugin},
+    security::PluginApproval,
     supervisor::{
         PluginStatus, PluginSupervisor, ProcessState, SupervisorConfig, restart_delay,
         should_restart,
@@ -115,8 +116,8 @@ fn registers_plugins() {
     let mut supervisor = supervisor(root.path());
 
     let plugin = create_plugin(root.path(), "org.ucs.echo", "never", 0);
-
-    supervisor.register(plugin).unwrap();
+    let approval = PluginApproval::denied(&plugin.manifest);
+    supervisor.register(plugin, approval).unwrap();
 
     assert_eq!(supervisor.list().len(), 1);
 
@@ -133,10 +134,14 @@ fn rejects_duplicate_registration() {
 
     let plugin = create_plugin(root.path(), "org.ucs.echo", "never", 0);
 
-    supervisor.register(plugin.clone()).unwrap();
+    let approval = PluginApproval::denied(&plugin.manifest);
+
+    supervisor
+        .register(plugin.clone(), approval.clone())
+        .unwrap();
 
     assert!(matches!(
-        supervisor.register(plugin),
+        supervisor.register(plugin, approval),
         Err(RuntimeError::PluginAlreadyRegistered)
     ));
 }
@@ -162,8 +167,8 @@ async fn enforces_restart_limit() {
     let id = "org.ucs.echo";
 
     let plugin = create_plugin(root.path(), id, "on-failure", 2);
-
-    supervisor.register(plugin).unwrap();
+    let approval = PluginApproval::denied(&plugin.manifest);
+    supervisor.register(plugin, approval).unwrap();
 
     supervisor.start(id).await.unwrap();
 
@@ -186,7 +191,8 @@ async fn respects_never_restart_policy() {
 
     let plugin = create_plugin(root.path(), id, "never", 5);
 
-    supervisor.register(plugin).unwrap();
+    let approval = PluginApproval::denied(&plugin.manifest);
+    supervisor.register(plugin, approval).unwrap();
 
     supervisor.start(id).await.unwrap();
 
@@ -209,7 +215,8 @@ async fn stop_interrupts_backoff() {
 
     plugin.manifest.restart.backoff_ms = 30_000;
 
-    supervisor.register(plugin).unwrap();
+    let approval = PluginApproval::denied(&plugin.manifest);
+    supervisor.register(plugin, approval).unwrap();
 
     supervisor.start(id).await.unwrap();
 
@@ -222,7 +229,6 @@ async fn stop_interrupts_backoff() {
 
     assert_eq!(supervisor.status(id).unwrap().state, ProcessState::Stopped,);
 }
-
 #[tokio::test]
 async fn manages_multiple_plugins() {
     let root = tempfile::tempdir().unwrap();
@@ -230,28 +236,25 @@ async fn manages_multiple_plugins() {
     let mut supervisor = supervisor(root.path());
 
     let first = "org.ucs.first";
+    let p1 = create_plugin(root.path(), first, "never", 0);
+    let p1_approval = PluginApproval::denied(&p1.manifest);
 
     let second = "org.ucs.second";
+    let p2 = create_plugin(root.path(), second, "on-failure", 2);
+    let p2_approval = PluginApproval::denied(&p2.manifest);
 
-    supervisor
-        .register(create_plugin(root.path(), first, "never", 0))
-        .unwrap();
-
-    supervisor
-        .register(create_plugin(root.path(), second, "on-failure", 2))
-        .unwrap();
+    supervisor.register(p1, p1_approval).unwrap();
+    supervisor.register(p2, p2_approval).unwrap();
 
     supervisor.start(first).await.unwrap();
-
     supervisor.start(second).await.unwrap();
 
     let first_status = wait_for_state(&supervisor, first, ProcessState::Failed).await;
 
     let second_status = wait_for_state(&supervisor, second, ProcessState::Failed).await;
 
-    assert_eq!(first_status.restart_attempts, 0,);
-
-    assert_eq!(second_status.restart_attempts, 2,);
+    assert_eq!(first_status.restart_attempts, 0);
+    assert_eq!(second_status.restart_attempts, 2);
 
     supervisor.shutdown_all().await.unwrap();
 }
@@ -263,10 +266,9 @@ async fn unregisters_plugin() {
     let mut supervisor = supervisor(root.path());
 
     let id = "org.ucs.echo";
-
-    supervisor
-        .register(create_plugin(root.path(), id, "never", 0))
-        .unwrap();
+    let plugin = create_plugin(root.path(), id, "never", 0);
+    let approval = PluginApproval::denied(&plugin.manifest);
+    supervisor.register(plugin, approval).unwrap();
 
     supervisor.unregister(id).await.unwrap();
 

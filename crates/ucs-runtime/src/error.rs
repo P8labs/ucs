@@ -4,6 +4,18 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Plugin permission denied: {0}")]
+    PermissionDenied(&'static str),
+
+    #[error("Plugin capability denied: {0:?}")]
+    CapabilityDenied(ucs_models::Capability),
+
+    #[error("Plugin approval does not match the manifest")]
+    InvalidApproval,
+
+    #[error("Plugin advertised an undeclared capability")]
+    UndeclaredCapability,
+
     #[error("Failed to generate authentication token")]
     TokenGenerationFailed,
 
