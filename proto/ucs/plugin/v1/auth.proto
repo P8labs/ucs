@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+message QrCodeChallenge {
+  string payload = 1;
+}
+
+message TextInputChallenge {
+  string prompt = 1;
+
+  string placeholder = 2;
+
+  bool secret = 3;
+}
+
+message DeviceCodeChallenge {
+  string verification_url = 1;
+
+  string user_code = 2;
+
+  string instructions = 3;
+}
+
+message BrowserChallenge {
+  string url = 1;
+
+  string instructions = 2;
+}
+
+message ConfirmationChallenge {
+  string prompt = 1;
+}
+
+message AuthChallenge {
+  string account_id = 1;
+
+  string challenge_id = 2;
+
+  optional int64 expires_at = 3;
+
+  oneof challenge {
+    QrCodeChallenge qr_code = 10;
+
+    TextInputChallenge text_input = 11;
+
+    DeviceCodeChallenge device_code = 12;
+
+    BrowserChallenge browser = 13;
+
+    ConfirmationChallenge confirmation = 14;
+  }
+}
+
+message TextInputResponse {
+  string value = 1;
+}
+
+message ConfirmationResponse {
+  bool accepted = 1;
+}
+
+message BrowserResponse {
+  string callback_uri = 1;
+}
+
+message CancelResponse {}
+
+message AuthSubmitRequest {
+  string account_id = 1;
+
+  string challenge_id = 2;
+
+  oneof response {
+    TextInputResponse text_input = 10;
+
+    ConfirmationResponse confirmation = 11;
+
+    BrowserResponse browser = 12;
+
+    CancelResponse cancel = 13;
+  }
+}
+
+message AuthSubmitResponse {
+  string account_id = 1;
+
+  string challenge_id = 2;
+
+  bool accepted = 3;
+
+  optional string error_message = 4;
+}
+
+message AuthChallengeClosed {
+  string account_id = 1;
+
+  string challenge_id = 2;
+
+  optional string reason = 3;
+}
