@@ -2,14 +2,9 @@ syntax = "proto3";
 
 package ucs.plugin.v1;
 
+import "ucs/plugin/v1/envelope.proto";
+
 service PluginHost {
-  rpc Ping(PingRequest) returns (PingResponse);
-}
-
-message PingRequest {
-  string message = 1;
-}
-
-message PingResponse {
-  string message = 1;
+  rpc OpenStream(stream PluginEnvelope)
+      returns (stream HostEnvelope);
 }

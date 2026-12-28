@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/lifecycle.proto";
+import "ucs/plugin/v1/command.proto";
+import "ucs/plugin/v1/response.proto";
+import "ucs/plugin/v1/event.proto";
+
+message HostEnvelope {
+  oneof payload {
+    HostCommand command = 1;
+  }
+}
+
+message PluginEnvelope {
+  oneof payload {
+    PluginHello hello = 1;
+
+    PluginReady ready = 2;
+
+    PluginResponse response = 3;
+
+    PluginEvent event = 4;
+  }
+}
