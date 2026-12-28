@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/common.proto";
+import "ucs/plugin/v1/conversation.proto";
+import "ucs/plugin/v1/message.proto";
+
+message ConversationUpdated {
+  Conversation conversation = 1;
+}
+
+message ConversationRemoved {
+  ConversationId id = 1;
+}
+
+message MessageReceived {
+  Message message = 1;
+}
+
+message MessageUpdated {
+  Message message = 1;
+}
+
+message MessageDeleted {
+  MessageId id = 1;
+}
+
+message MessageStatusChanged {
+  MessageId id = 1;
+
+  MessageStatus status = 2;
+
+  optional int64 timestamp = 3;
+}

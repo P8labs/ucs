@@ -1,0 +1,110 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/common.proto";
+
+enum MessageDirection {
+  MESSAGE_DIRECTION_UNSPECIFIED = 0;
+
+  MESSAGE_DIRECTION_INCOMING = 1;
+  MESSAGE_DIRECTION_OUTGOING = 2;
+}
+
+enum MessageStatus {
+  MESSAGE_STATUS_UNSPECIFIED = 0;
+
+  MESSAGE_STATUS_PENDING = 1;
+  MESSAGE_STATUS_SENT = 2;
+  MESSAGE_STATUS_DELIVERED = 3;
+  MESSAGE_STATUS_READ = 4;
+  MESSAGE_STATUS_FAILED = 5;
+  MESSAGE_STATUS_UNKNOWN = 6;
+}
+
+message TextContent {
+  string text = 1;
+}
+
+message AttachmentContent {
+  string reference = 1;
+
+  optional string filename = 2;
+
+  optional string mime_type = 3;
+
+  optional uint64 size_bytes = 4;
+}
+
+message UnsupportedContent {
+  string kind = 1;
+}
+
+message MessageContent {
+  oneof content {
+    TextContent text = 1;
+
+    AttachmentContent attachment = 2;
+
+    UnsupportedContent unsupported = 3;
+  }
+}
+
+message Message {
+  MessageId id = 1;
+
+  Participant sender = 2;
+
+  MessageContent content = 3;
+
+  MessageDirection direction = 4;
+
+  MessageStatus status = 5;
+
+  int64 timestamp = 6;
+
+  optional int64 edited_at = 7;
+}
+
+
+enum SendOutcome {
+  SEND_OUTCOME_UNSPECIFIED = 0;
+
+  SEND_OUTCOME_ACCEPTED = 1;
+  SEND_OUTCOME_FAILED = 2;
+  SEND_OUTCOME_UNKNOWN = 3;
+}
+
+message SendMessageRequest {
+  string request_id = 1;
+
+  ConversationId conversation = 2;
+
+  MessageContent content = 3;
+}
+
+message SendMessageResponse {
+  string request_id = 1;
+
+  SendOutcome outcome = 2;
+
+  MessageId message_id = 3;
+
+  optional int64 timestamp = 4;
+
+  optional string error_message = 5;
+}
+
+message ListMessagesRequest {
+  ConversationId conversation = 1;
+
+  optional string cursor = 2;
+
+  uint32 limit = 3;
+}
+
+message ListMessagesResponse {
+  repeated Message messages = 1;
+
+  optional string next_cursor = 2;
+}
