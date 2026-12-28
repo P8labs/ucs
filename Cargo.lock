@@ -738,6 +738,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ucs-models"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "serde",
+ "uuid",
+]
+
+[[package]]
 name = "ucs-protocol"
 version = "0.1.0"
 dependencies = [

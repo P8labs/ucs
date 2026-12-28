@@ -21,11 +21,6 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
-
-ucs-protocol = { path = "crates/ucs-protocol" }
-ucs-crypto = { path = "crates/ucs-crypto" }
-ucs-client = { path = "crates/ucs-client" }
-
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
@@ -36,3 +31,9 @@ sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "sqlite",
 ] }
+
+ucs-protocol = { path = "crates/ucs-protocol" }
+ucs-crypto = { path = "crates/ucs-crypto" }
+ucs-client = { path = "crates/ucs-client" }
+ucs-models = { path = "crates/ucs-models" }
+
