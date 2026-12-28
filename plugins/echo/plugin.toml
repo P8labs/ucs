@@ -1,0 +1,35 @@
+manifest_version = 1
+
+[plugin]
+id = "org.ucs.echo"
+name = "Echo"
+version = "0.1.0"
+description = "Local development plugin for UCS"
+author = "P8labs"
+api_versions = [1]
+
+[runtime]
+type = "native"
+entrypoint = "ucs-echo"
+
+[capabilities]
+provides = [
+    "send_text",
+    "receive_text",
+    "list_conversations",
+]
+
+[permissions]
+network = false
+persistent_storage = false
+host_filesystem = false
+
+[resources]
+memory_mb = 32
+cpu_percent = 25
+max_processes = 8
+
+[restart]
+policy = "on-failure"
+max_attempts = 3
+backoff_ms = 1000

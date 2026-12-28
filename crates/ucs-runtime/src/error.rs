@@ -4,6 +4,15 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Manifest parsing failed: {0}")]
+    ManifestParse(#[from] toml::de::Error),
+
+    #[error("Invalid plugin manifest: {0}")]
+    InvalidManifest(String),
+
+    #[error("Invalid plugin entrypoint")]
+    InvalidEntrypoint,
+
     #[error("Plugin is not ready")]
     NotReady,
 

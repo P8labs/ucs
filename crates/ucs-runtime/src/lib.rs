@@ -1,6 +1,7 @@
 pub mod connection;
 pub mod dispatcher;
 pub mod error;
+pub mod manifest;
 pub mod transport;
 
 pub use error::{RuntimeError, RuntimeResult};
