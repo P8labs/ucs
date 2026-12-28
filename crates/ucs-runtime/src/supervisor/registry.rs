@@ -1,0 +1,247 @@
+use std::collections::HashMap;
+
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::{
+    RuntimeError, RuntimeResult, connection::PluginConnectionService, manifest::LoadedPlugin,
+};
+
+use super::{PluginStatus, SupervisorConfig, worker::PluginWorker};
+
+struct WorkerHandle {
+    stop: watch::Sender<bool>,
+
+    task: JoinHandle<()>,
+}
+
+struct RegisteredPlugin {
+    plugin: LoadedPlugin,
+
+    status: watch::Sender<PluginStatus>,
+
+    connection: watch::Sender<Option<PluginConnectionService>>,
+
+    worker: Option<WorkerHandle>,
+}
+
+pub struct PluginSupervisor {
+    config: SupervisorConfig,
+
+    plugins: HashMap<String, RegisteredPlugin>,
+}
+
+impl PluginSupervisor {
+    pub fn new(config: SupervisorConfig) -> Self {
+        Self {
+            config,
+
+            plugins: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, plugin: LoadedPlugin) -> RuntimeResult<()> {
+        let id = plugin.manifest.plugin.id.clone();
+
+        if self.plugins.contains_key(&id) {
+            return Err(RuntimeError::PluginAlreadyRegistered);
+        }
+
+        let (status, _) = watch::channel(PluginStatus::new(&id));
+
+        let (connection, _) = watch::channel(None);
+
+        self.plugins.insert(
+            id,
+            RegisteredPlugin {
+                plugin,
+
+                status,
+
+                connection,
+
+                worker: None,
+            },
+        );
+
+        Ok(())
+    }
+}
+
+impl PluginSupervisor {
+    pub async fn start(&mut self, plugin_id: &str) -> RuntimeResult<()> {
+        let entry = self
+            .plugins
+            .get_mut(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        if let Some(worker) = &entry.worker
+            && !worker.task.is_finished()
+        {
+            return Err(RuntimeError::PluginAlreadyRunning);
+        }
+
+        if let Some(worker) = entry.worker.take() {
+            worker
+                .task
+                .await
+                .map_err(|_| RuntimeError::PluginWorkerFailed)?;
+        }
+
+        let (stop, stop_rx) = watch::channel(false);
+
+        let mut status = PluginStatus::new(plugin_id);
+
+        status.state = super::ProcessState::Starting;
+
+        entry.status.send_replace(status);
+
+        entry.connection.send_replace(None);
+
+        let worker = PluginWorker {
+            plugin: entry.plugin.clone(),
+
+            config: self.config.clone(),
+
+            status: entry.status.clone(),
+
+            stop: stop_rx,
+
+            connection: entry.connection.clone(),
+        };
+
+        let task = tokio::spawn(worker.run());
+
+        entry.worker = Some(WorkerHandle { stop, task });
+
+        Ok(())
+    }
+}
+
+impl PluginSupervisor {
+    pub async fn stop(&mut self, plugin_id: &str) -> RuntimeResult<()> {
+        let entry = self
+            .plugins
+            .get_mut(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        if let Some(worker) = &mut entry.worker {
+            worker.stop.send_replace(true);
+
+            let result = (&mut worker.task).await;
+
+            entry.worker.take();
+
+            entry.connection.send_replace(None);
+
+            entry.status.send_replace(PluginStatus::new(plugin_id));
+
+            result.map_err(|_| RuntimeError::PluginWorkerFailed)?;
+        } else {
+            entry.connection.send_replace(None);
+
+            entry.status.send_replace(PluginStatus::new(plugin_id));
+        }
+
+        Ok(())
+    }
+
+    pub async fn restart(&mut self, plugin_id: &str) -> RuntimeResult<()> {
+        self.stop(plugin_id).await?;
+
+        self.start(plugin_id).await
+    }
+
+    pub async fn unregister(&mut self, plugin_id: &str) -> RuntimeResult<()> {
+        self.stop(plugin_id).await?;
+
+        self.plugins.remove(plugin_id);
+
+        Ok(())
+    }
+}
+
+impl PluginSupervisor {
+    pub fn status(&self, plugin_id: &str) -> RuntimeResult<PluginStatus> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        Ok(entry.status.borrow().clone())
+    }
+
+    pub fn subscribe_status(
+        &self,
+        plugin_id: &str,
+    ) -> RuntimeResult<watch::Receiver<PluginStatus>> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        Ok(entry.status.subscribe())
+    }
+
+    pub fn list(&self) -> Vec<PluginStatus> {
+        let mut plugins: Vec<_> = self
+            .plugins
+            .values()
+            .map(|entry| entry.status.borrow().clone())
+            .collect();
+
+        plugins.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+
+        plugins
+    }
+
+    pub fn connection(&self, plugin_id: &str) -> RuntimeResult<PluginConnectionService> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        entry
+            .connection
+            .borrow()
+            .clone()
+            .ok_or(RuntimeError::NotReady)
+    }
+}
+
+impl PluginSupervisor {
+    pub async fn shutdown_all(&mut self) -> RuntimeResult<()> {
+        for entry in self.plugins.values() {
+            if let Some(worker) = &entry.worker {
+                worker.stop.send_replace(true);
+            }
+        }
+
+        let ids: Vec<_> = self.plugins.keys().cloned().collect();
+
+        let mut first_error = None;
+
+        for id in ids {
+            if let Err(error) = self.stop(&id).await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+
+        match first_error {
+            Some(error) => Err(error),
+
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PluginSupervisor {
+    fn drop(&mut self) {
+        for entry in self.plugins.values() {
+            if let Some(worker) = &entry.worker {
+                worker.stop.send_replace(true);
+            }
+        }
+    }
+}

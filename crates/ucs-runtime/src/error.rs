@@ -4,6 +4,17 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Plugin is already registered")]
+    PluginAlreadyRegistered,
+
+    #[error("Plugin is not registered")]
+    PluginNotRegistered,
+
+    #[error("Plugin is already running or starting")]
+    PluginAlreadyRunning,
+
+    #[error("Plugin worker failed")]
+    PluginWorkerFailed,
     #[error("Plugin startup timed out")]
     StartupTimeout,
 
