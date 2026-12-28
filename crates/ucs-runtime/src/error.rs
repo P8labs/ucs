@@ -4,6 +4,24 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Plugin startup timed out")]
+    StartupTimeout,
+
+    #[error("Plugin exited before becoming ready")]
+    EarlyProcessExit,
+
+    #[error("Plugin connection failed during startup")]
+    StartupConnectionFailed,
+
+    #[error("Invalid supervisor configuration")]
+    InvalidSupervisorConfig,
+
+    #[error("Plugin server task failed")]
+    ServerTaskFailed,
+
+    #[error("Plugin server shutdown timed out")]
+    ServerShutdownTimeout,
+
     #[error("Manifest parsing failed: {0}")]
     ManifestParse(#[from] toml::de::Error),
 
