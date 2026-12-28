@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/lifecycle.proto";
+import "ucs/plugin/v1/account.proto";
+import "ucs/plugin/v1/auth.proto";
+import "ucs/plugin/v1/conversation.proto";
+import "ucs/plugin/v1/message.proto";
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+
+  ERROR_CODE_INTERNAL = 1;
+  ERROR_CODE_INVALID_ARGUMENT = 2;
+  ERROR_CODE_UNSUPPORTED_OPERATION = 3;
+  ERROR_CODE_PERMISSION_DENIED = 4;
+  ERROR_CODE_NOT_FOUND = 5;
+  ERROR_CODE_TIMEOUT = 6;
+  ERROR_CODE_RATE_LIMITED = 7;
+  ERROR_CODE_UNAVAILABLE = 8;
+  ERROR_CODE_AUTHENTICATION_REQUIRED = 9;
+  ERROR_CODE_ACCOUNT_OFFLINE = 10;
+  ERROR_CODE_INCOMPATIBLE_VERSION = 11;
+}
+
+message CommandError {
+  ErrorCode code = 1;
+
+  string message = 2;
+
+  optional uint64 retry_after_ms = 3;
+}
+
+message PluginResponse {
+  string correlation_id = 1;
+
+  oneof response {
+    CommandError error = 2;
+
+    // Plugin lifecycle
+    InitializeResponse initialize = 10;
+    HealthResponse health = 11;
+    ShutdownResponse shutdown = 12;
+
+    // Account management
+    AccountOperationResponse connect_account = 20;
+    AccountOperationResponse restore_account = 21;
+    AccountOperationResponse disconnect_account = 22;
+    AccountOperationResponse remove_account = 23;
+
+    // Authentication
+    AuthSubmitResponse auth_submit = 30;
+
+    // Conversations
+    ListConversationsResponse list_conversations = 40;
+
+    // Messaging
+    SendMessageResponse send_message = 50;
+    ListMessagesResponse list_messages = 51;
+  }
+}

@@ -5,6 +5,31 @@ package ucs.plugin.v1;
 import "ucs/plugin/v1/common.proto";
 import "ucs/plugin/v1/conversation.proto";
 import "ucs/plugin/v1/message.proto";
+import "ucs/plugin/v1/account.proto";
+import "ucs/plugin/v1/auth.proto";
+
+
+message PluginEvent {
+  oneof event {
+    // Account events
+    AccountUpdated account_updated = 20;
+    AccountStatusChanged account_status_changed = 21;
+
+    // Authentication events
+    AuthChallenge auth_challenge = 30;
+    AuthChallengeClosed auth_challenge_closed = 31;
+
+    // Conversation events
+    ConversationUpdated conversation_updated = 40;
+    ConversationRemoved conversation_removed = 41;
+
+    // Message events
+    MessageReceived message_received = 50;
+    MessageUpdated message_updated = 51;
+    MessageDeleted message_deleted = 52;
+    MessageStatusChanged message_status_changed = 53;
+  }
+}
 
 message ConversationUpdated {
   Conversation conversation = 1;

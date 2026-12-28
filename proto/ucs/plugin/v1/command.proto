@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package ucs.plugin.v1;
+
+import "ucs/plugin/v1/lifecycle.proto";
+import "ucs/plugin/v1/account.proto";
+import "ucs/plugin/v1/auth.proto";
+import "ucs/plugin/v1/conversation.proto";
+import "ucs/plugin/v1/message.proto";
+
+message HostCommand {
+  string correlation_id = 1;
+
+  oneof command {
+    // Plugin lifecycle
+    InitializeRequest initialize = 10;
+    HealthRequest health = 11;
+    ShutdownRequest shutdown = 12;
+
+    // Account management
+    ConnectAccountRequest connect_account = 20;
+    RestoreAccountRequest restore_account = 21;
+    DisconnectAccountRequest disconnect_account = 22;
+    RemoveAccountRequest remove_account = 23;
+
+    // Authentication
+    AuthSubmitRequest auth_submit = 30;
+
+    // Conversations
+    ListConversationsRequest list_conversations = 40;
+
+    // Messaging
+    SendMessageRequest send_message = 50;
+    ListMessagesRequest list_messages = 51;
+  }
+}
