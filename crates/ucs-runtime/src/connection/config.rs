@@ -15,6 +15,10 @@ pub struct ConnectionConfig {
     pub handshake_timeout: Duration,
 
     pub channel_capacity: usize,
+
+    pub command_timeout: Duration,
+
+    pub max_pending_commands: usize,
 }
 
 impl ConnectionConfig {
@@ -31,6 +35,10 @@ impl ConnectionConfig {
             handshake_timeout: Duration::from_secs(10),
 
             channel_capacity: 32,
+
+            command_timeout: Duration::from_secs(30),
+
+            max_pending_commands: 32,
         }
     }
 }

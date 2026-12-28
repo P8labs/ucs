@@ -178,8 +178,6 @@ pub async fn perform_handshake(
 
         receive_ready(inbound).await?;
 
-        state.send_replace(ConnectionState::Ready);
-
         Ok(result)
     };
 

@@ -185,6 +185,56 @@ async fn successful_plugin_handshake() {
     tx.send(ready()).await.unwrap();
 
     wait_for_state(&host.service, ConnectionState::Ready).await;
+    let service = host.service.clone();
+
+    let health_task = tokio::spawn(async move {
+        service
+            .send_command(host_command::Command::Health(HealthRequest {}))
+            .await
+    });
+
+    let envelope = tokio::time::timeout(TIMEOUT, inbound.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let Some(host_envelope::Payload::Command(command)) = envelope.payload else {
+        panic!("Expected health command");
+    };
+
+    assert!(matches!(
+        command.command,
+        Some(host_command::Command::Health(_))
+    ));
+
+    tx.send(PluginEnvelope {
+        payload: Some(plugin_envelope::Payload::Response(PluginResponse {
+            correlation_id: command.correlation_id,
+
+            response: Some(plugin_response::Response::Health(HealthResponse {
+                healthy: true,
+                uptime_seconds: 42,
+                detail: String::new(),
+            })),
+        })),
+    })
+    .await
+    .unwrap();
+
+    let response = tokio::time::timeout(TIMEOUT, health_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let plugin_response::Response::Health(health) = response else {
+        panic!("Expected health response");
+    };
+
+    assert!(health.healthy);
+
+    assert_eq!(health.uptime_seconds, 42);
 
     drop(tx);
     drop(inbound);

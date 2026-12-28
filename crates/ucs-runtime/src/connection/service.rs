@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -10,8 +10,11 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
 use ucs_plugin_protocol::v1::{
-    HostEnvelope, PluginEnvelope, plugin_envelope, plugin_host_server::PluginHost,
+    HostEnvelope, PluginEnvelope, host_command::Command, plugin_envelope,
+    plugin_host_server::PluginHost, plugin_response::Response as CommandResponse,
 };
+
+use crate::{RuntimeError, RuntimeResult, dispatcher::CommandDispatcher};
 
 use super::{ConnectionConfig, ConnectionState, handshake::perform_handshake};
 
@@ -20,6 +23,7 @@ pub struct PluginConnectionService {
     config: Arc<ConnectionConfig>,
 
     state: watch::Sender<ConnectionState>,
+    dispatcher: Arc<Mutex<Option<CommandDispatcher>>>,
 
     connected: Arc<AtomicBool>,
 }
@@ -30,7 +34,7 @@ impl PluginConnectionService {
 
         Self {
             config: Arc::new(config),
-
+            dispatcher: Arc::new(Mutex::new(None)),
             state,
 
             connected: Arc::new(AtomicBool::new(false)),
@@ -46,14 +50,45 @@ impl PluginConnectionService {
     }
 }
 
+impl PluginConnectionService {
+    pub async fn send_command(&self, command: Command) -> RuntimeResult<CommandResponse> {
+        let dispatcher = {
+            let slot = self
+                .dispatcher
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+
+            if self.state() != ConnectionState::Ready {
+                return Err(RuntimeError::NotReady);
+            }
+
+            slot.clone().ok_or(RuntimeError::NotReady)?
+        };
+
+        dispatcher.send_command(command).await
+    }
+}
+
 struct ConnectionGuard {
     connected: Arc<AtomicBool>,
 
     state: watch::Sender<ConnectionState>,
+
+    dispatcher: Arc<Mutex<Option<CommandDispatcher>>>,
 }
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
+        let dispatcher = self
+            .dispatcher
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+
+        if let Some(dispatcher) = dispatcher {
+            dispatcher.disconnect();
+        }
+
         self.state.send_replace(ConnectionState::Disconnected);
 
         self.connected.store(false, Ordering::Release);
@@ -80,6 +115,8 @@ impl PluginHost for PluginConnectionService {
             connected: self.connected.clone(),
 
             state: self.state.clone(),
+
+            dispatcher: self.dispatcher.clone(),
         };
 
         let mut inbound = request.into_inner();
@@ -89,6 +126,7 @@ impl PluginHost for PluginConnectionService {
         let config = self.config.clone();
 
         let state = self.state.clone();
+        let dispatcher_slot = self.dispatcher.clone();
 
         tokio::spawn(async move {
             let _guard = guard;
@@ -113,6 +151,22 @@ impl PluginHost for PluginConnectionService {
                 }
             };
 
+            let dispatcher = CommandDispatcher::new(
+                tx.clone(),
+                config.max_pending_commands,
+                config.command_timeout,
+            );
+
+            {
+                let mut slot = dispatcher_slot
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+
+                *slot = Some(dispatcher.clone());
+            }
+
+            state.send_replace(ConnectionState::Ready);
+
             tracing::info!(
                 plugin_id = %handshake.plugin.id,
                 api_version = handshake.api_version,
@@ -129,6 +183,25 @@ impl PluginHost for PluginConnectionService {
                 match message {
                     Ok(Some(envelope)) => {
                         match envelope.payload {
+                            Some(plugin_envelope::Payload::Response(response)) => {
+                                match dispatcher.handle_response(response) {
+                                    Ok(true) => {}
+
+                                    Ok(false) => {
+                                        tracing::debug!("Ignoring unmatched plugin response",);
+                                    }
+
+                                    Err(_) => {
+                                        let _ = tx
+                                            .send(Err(Status::invalid_argument(
+                                                "Invalid command response",
+                                            )))
+                                            .await;
+
+                                        break;
+                                    }
+                                }
+                            }
                             Some(plugin_envelope::Payload::Event(_)) => {
                                 // Event routing will be
                                 // implemented later.

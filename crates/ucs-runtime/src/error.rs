@@ -4,6 +4,24 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Plugin is not ready")]
+    NotReady,
+
+    #[error("Too many pending commands")]
+    TooManyPendingCommands,
+
+    #[error("Command timed out")]
+    CommandTimeout,
+
+    #[error("Command is reserved for the connection handler")]
+    ReservedCommand,
+
+    #[error("Unexpected command response")]
+    UnexpectedResponse,
+
+    #[error("Plugin rejected command with error code {code}")]
+    CommandRejected { code: i32 },
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
