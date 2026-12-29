@@ -3,6 +3,7 @@ mod console;
 mod conversation;
 mod events;
 mod host;
+mod message;
 
 use std::path::PathBuf;
 

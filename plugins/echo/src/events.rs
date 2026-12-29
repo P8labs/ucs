@@ -1,6 +1,6 @@
 use ucs_plugin_protocol::v1::{
     Account, AccountStatus, AccountStatusChanged, AccountUpdated, Conversation,
-    ConversationUpdated, PluginEvent, plugin_event::Event,
+    ConversationUpdated, Message, MessageReceived, PluginEvent, plugin_event::Event,
 };
 
 pub fn account_updated(account: Account) -> PluginEvent {
@@ -29,6 +29,14 @@ pub fn conversation_updated(conversation: Conversation) -> PluginEvent {
     PluginEvent {
         event: Some(Event::ConversationUpdated(ConversationUpdated {
             conversation: Some(conversation),
+        })),
+    }
+}
+
+pub fn message_received(message: Message) -> PluginEvent {
+    PluginEvent {
+        event: Some(Event::MessageReceived(MessageReceived {
+            message: Some(message),
         })),
     }
 }

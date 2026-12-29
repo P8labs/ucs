@@ -4,6 +4,7 @@ mod connection;
 mod conversation;
 mod events;
 mod handler;
+mod message;
 
 use anyhow::Result;
 

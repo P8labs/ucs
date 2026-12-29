@@ -2,7 +2,11 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use ucs_runtime::events::RuntimeEvent;
 
-use ucs_plugin_protocol::v1::{AccountStatus, plugin_event::Event};
+use ucs_plugin_protocol::v1::{
+    AccountStatus, Message, MessageDirection, message_content::Content, plugin_event::Event,
+};
+
+use crate::message::safe_text;
 
 pub async fn listen(mut receiver: Receiver<RuntimeEvent>) {
     loop {
@@ -37,6 +41,11 @@ fn display(event: RuntimeEvent) {
                 println!("\n[CONVERSATION] {title}");
             }
         }
+        Some(Event::MessageReceived(update)) => {
+            if let Some(message) = update.message {
+                display_message(&event.plugin_id, message);
+            }
+        }
         Some(Event::AccountStatusChanged(update)) => {
             let status =
                 AccountStatus::try_from(update.status).unwrap_or(AccountStatus::Unspecified);
@@ -45,5 +54,52 @@ fn display(event: RuntimeEvent) {
         }
 
         _ => {}
+    }
+}
+
+fn display_message(plugin_id: &str, message: Message) {
+    let Some(id) = message.id else {
+        return;
+    };
+
+    let Some(conversation) = id.conversation else {
+        return;
+    };
+
+    let Some(source) = conversation.source else {
+        return;
+    };
+
+    if source.plugin_id != plugin_id {
+        return;
+    }
+
+    if uuid::Uuid::parse_str(&source.account_id).is_err() {
+        return;
+    }
+
+    if message.direction != MessageDirection::Incoming as i32 {
+        return;
+    }
+
+    let Some(content) = message.content else {
+        return;
+    };
+
+    let sender = message
+        .sender
+        .and_then(|sender| sender.display_name.or(Some(sender.external_id)))
+        .unwrap_or_else(|| "Unknown".into());
+
+    let sender = safe_text(&sender, 128);
+
+    match content.content {
+        Some(Content::Text(text)) => {
+            println!("\n[INCOMING] {}: {}", sender, safe_text(&text.text, 16_384),);
+        }
+
+        _ => {
+            println!("\n[INCOMING] Unsupported message");
+        }
     }
 }

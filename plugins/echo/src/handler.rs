@@ -8,7 +8,7 @@ use ucs_plugin_protocol::v1::{
 
 use crate::{
     account::{AccountError, AccountManager},
-    conversation, events,
+    conversation, events, message,
 };
 
 pub struct Handler {
@@ -83,6 +83,21 @@ impl Handler {
                 }
             }
 
+            Some(Command::SendMessage(request)) => match message::send(&self.accounts, request) {
+                Ok(result) => {
+                    emitted.push(events::message_received(result.incoming));
+
+                    Response::SendMessage(result.response)
+                }
+
+                Err(error) => Response::Error(CommandError {
+                    code: error.code() as i32,
+
+                    message: error.message().into(),
+
+                    retry_after_ms: None,
+                }),
+            },
             Some(Command::Health(_)) => Response::Health(HealthResponse {
                 healthy: true,
 
@@ -228,6 +243,58 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn send_emits_incoming_message() {
+        use ucs_plugin_protocol::v1::{
+            ConnectAccountRequest, ConversationId, MessageContent, SendMessageRequest, SendOutcome,
+            Source, TextContent, message_content::Content, plugin_event::Event,
+        };
+
+        let mut handler = Handler::new();
+
+        let account_id = uuid::Uuid::new_v4().to_string();
+
+        handler.handle(command(Command::ConnectAccount(ConnectAccountRequest {
+            account_id: account_id.clone(),
+
+            display_name: "Echo".into(),
+        })));
+
+        let result = handler.handle(command(Command::SendMessage(SendMessageRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+
+            conversation: Some(ConversationId {
+                source: Some(Source {
+                    plugin_id: "org.ucs.echo".into(),
+
+                    account_id,
+                }),
+
+                external_id: "echo-chat".into(),
+            }),
+
+            content: Some(MessageContent {
+                content: Some(Content::Text(TextContent {
+                    text: "Hello UCS".into(),
+                })),
+            }),
+        })));
+
+        assert!(matches!(
+            result.response.response,
+            Some(Response::SendMessage(response))
+                if response.outcome
+                    == SendOutcome::Accepted as i32
+        ));
+
+        assert_eq!(result.events.len(), 1);
+
+        assert!(matches!(
+            &result.events[0].event,
+            Some(Event::MessageReceived(update))
+                if update.message.is_some()
+        ));
+    }
     #[test]
     fn connect_emits_account_events() {
         use ucs_plugin_protocol::v1::{ConnectAccountRequest, plugin_event::Event};

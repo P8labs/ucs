@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
 
-use crate::{account::AccountSession, conversation::ConversationSession, host::DevHost};
+use crate::{account::AccountSession, conversation::ConversationSession, host::DevHost, message};
 
 pub async fn run(host: &mut DevHost) -> Result<()> {
     let stdin = BufReader::new(tokio::io::stdin());
@@ -44,7 +44,11 @@ pub async fn run(host: &mut DevHost) -> Result<()> {
                 account.show();
                 Ok(())
             }
+            "send" => Err(anyhow::anyhow!("Usage: send <index> <message>")),
 
+            command if command.starts_with("send ") => {
+                send_message(host, &conversations, &command[5..]).await
+            }
             "restore" => account.restore(host).await,
 
             "health" => health(host).await,
@@ -93,6 +97,25 @@ pub async fn run(host: &mut DevHost) -> Result<()> {
 
     Ok(())
 }
+
+async fn send_message(
+    host: &DevHost,
+    conversations: &ConversationSession,
+    arguments: &str,
+) -> anyhow::Result<()> {
+    let arguments = arguments.trim_start();
+
+    let (index, text) = arguments
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| anyhow::anyhow!("Usage: send <index> <message>"))?;
+
+    let index = index.parse::<usize>()?;
+
+    let conversation = conversations.get(index)?;
+
+    message::send(host, conversation, text.trim_start()).await
+}
+
 async fn health(host: &DevHost) -> Result<()> {
     let connection = host.connection()?;
 
