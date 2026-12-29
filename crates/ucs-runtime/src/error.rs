@@ -4,6 +4,15 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Sandbox backend is unavailable")]
+    SandboxUnavailable,
+
+    #[error("Sandbox environment verification failed")]
+    SandboxVerificationFailed,
+
+    #[error("Invalid sandbox configuration")]
+    InvalidSandboxConfig,
+
     #[error("Plugin permission denied: {0}")]
     PermissionDenied(&'static str),
 
