@@ -1417,6 +1417,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ucs-dev-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ucs-models",
+ "ucs-plugin-protocol",
+ "ucs-runtime",
+]
+
+[[package]]
 name = "ucs-echo"
 version = "0.1.0"
 dependencies = [

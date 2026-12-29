@@ -1,0 +1,16 @@
+[package]
+name = "ucs-dev-host"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-runtime.workspace = true
+ucs-models.workspace = true
+ucs-plugin-protocol.workspace = true
+
+tokio.workspace = true
+anyhow.workspace = true
+tempfile.workspace = true
+
+tracing.workspace = true
+tracing-subscriber.workspace = true

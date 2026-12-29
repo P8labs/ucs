@@ -43,32 +43,6 @@ pub struct PluginProcess {
     _ephemeral_data: Option<TempDir>,
 }
 
-fn ensure_private_directory(path: &Path) -> RuntimeResult<PathBuf> {
-    fs::create_dir_all(path)?;
-
-    let metadata = fs::symlink_metadata(path)?;
-
-    if !metadata.is_dir() {
-        return Err(RuntimeError::InvalidSupervisorConfig);
-    }
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-
-    Ok(fs::canonicalize(path)?)
-}
-
-fn create_runtime_directory(root: &Path) -> RuntimeResult<TempDir> {
-    let root = ensure_private_directory(root)?;
-
-    let directory = tempfile::Builder::new()
-        .prefix("plugin-")
-        .tempdir_in(root)?;
-
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-
-    Ok(directory)
-}
-
 impl PluginProcess {
     pub async fn spawn(
         plugin: &LoadedPlugin,
@@ -135,8 +109,8 @@ impl PluginProcess {
             .env("UCS_PLUGIN_ID", &plugin_id)
             .env("UCS_INSTANCE_ID", &instance_id)
             .env("UCS_INSTANCE_TOKEN", token_hex.as_str())
-            .env("UCS_SOCKET_PATH", &socket_path)
-            .env("UCS_DATA_DIR", &data_directory)
+            .env("UCS_SOCKET_PATH", paths::SOCKET_PATH)
+            .env("UCS_DATA_DIR", paths::DATA_DIRECTORY)
             .env("UCS_HOST_VERSION", &host_version)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -145,7 +119,18 @@ impl PluginProcess {
 
         let mut scoped_command = resource_scope.wrap(&command, &resource_limits);
 
+        scoped_command
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+
         let child = scoped_command.spawn()?;
+
+        tracing::info!(
+            host_socket = %socket_path.display(),
+            socket_exists = socket_path.exists(),
+            sandbox_socket = paths::SOCKET_PATH,
+            "Launching sandboxed plugin"
+        );
 
         drop(scoped_command);
         drop(command);
@@ -366,9 +351,7 @@ impl PluginProcess {
 
         server_result
     }
-}
 
-impl PluginProcess {
     async fn stop_server(&mut self) -> RuntimeResult<()> {
         if let Some(sender) = self.shutdown_tx.take() {
             let _ = sender.send(());
@@ -408,4 +391,30 @@ impl Drop for PluginProcess {
             task.abort();
         }
     }
+}
+
+fn ensure_private_directory(path: &Path) -> RuntimeResult<PathBuf> {
+    fs::create_dir_all(path)?;
+
+    let metadata = fs::symlink_metadata(path)?;
+
+    if !metadata.is_dir() {
+        return Err(RuntimeError::InvalidSupervisorConfig);
+    }
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+
+    Ok(fs::canonicalize(path)?)
+}
+
+fn create_runtime_directory(root: &Path) -> RuntimeResult<TempDir> {
+    let root = ensure_private_directory(root)?;
+
+    let directory = tempfile::Builder::new()
+        .prefix("plugin-")
+        .tempdir_in(root)?;
+
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+
+    Ok(directory)
 }

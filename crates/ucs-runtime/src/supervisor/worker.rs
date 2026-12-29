@@ -190,7 +190,14 @@ impl PluginWorker {
                     }
                 }
 
-                Err(_) => (true, Some("Plugin startup failed".into())),
+                Err(error) => {
+                    tracing::error!(
+                        plugin_id = %self.plugin.manifest.plugin.id,
+                        error = %error,
+                        "Plugin startup failed"
+                    );
+                    (true, Some(format!("Plugin startup failed: {error}")))
+                }
             };
 
             if *self.stop.borrow() {

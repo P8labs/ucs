@@ -18,6 +18,25 @@ async fn main() -> Result<()> {
     let config = Config::from_env()?;
 
     tracing::info!(
+        socket_path = %config.socket_path.display(),
+        socket_exists = config.socket_path.exists(),
+        data_directory = %config.data_directory.display(),
+        "Plugin environment"
+    );
+
+    match std::fs::read_dir("/run/ucs") {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                eprintln!("Sandbox entry: {}", entry.path().display(),);
+            }
+        }
+
+        Err(error) => {
+            eprintln!("Cannot inspect /run/ucs: {error}");
+        }
+    }
+
+    tracing::info!(
         plugin_id = %config.plugin_id,
         instance_id = %config.instance_id,
 
