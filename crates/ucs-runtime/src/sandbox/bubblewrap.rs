@@ -139,6 +139,8 @@ impl Bubblewrap {
             .args(["--setenv", "LANG", "C.UTF-8"])
             .args(["--setenv", "HOME", DATA_DIRECTORY])
             .args(["--setenv", "TMPDIR", TEMP_DIRECTORY])
+            .args(["--unsetenv", "XDG_RUNTIME_DIR"])
+            .args(["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"])
             .arg("--")
             .arg(entrypoint)
             .args(args);

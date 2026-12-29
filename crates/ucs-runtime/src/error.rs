@@ -4,6 +4,15 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("Resource enforcement backend unavailable")]
+    ResourceBackendUnavailable,
+
+    #[error("Invalid resource limits")]
+    InvalidResourceLimits,
+
+    #[error("Failed to stop plugin resource scope")]
+    ScopeCleanupFailed,
+
     #[error("Sandbox backend is unavailable")]
     SandboxUnavailable,
 

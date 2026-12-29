@@ -20,7 +20,7 @@ use crate::{
     RuntimeError, RuntimeResult,
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     manifest::LoadedPlugin,
-    sandbox::{Bubblewrap, SandboxConfig, paths},
+    sandbox::{Bubblewrap, ResourceLimits, ResourceScope, SandboxConfig, paths},
     security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval},
     transport::unix::UnixSocket,
 };
@@ -31,24 +31,16 @@ type ServerTask = JoinHandle<Result<(), tonic::transport::Error>>;
 
 pub struct PluginProcess {
     plugin_id: String,
-
     child: Child,
-
     service: PluginConnectionService,
-
     state: ProcessState,
-
     socket_path: PathBuf,
-
-    _runtime_directory: TempDir,
-
-    _ephemeral_data: Option<TempDir>,
-
     shutdown_tx: Option<oneshot::Sender<()>>,
-
     server_task: Option<ServerTask>,
-
     config: SupervisorConfig,
+    resource_scope: ResourceScope,
+    _runtime_directory: TempDir,
+    _ephemeral_data: Option<TempDir>,
 }
 
 fn ensure_private_directory(path: &Path) -> RuntimeResult<PathBuf> {
@@ -84,13 +76,9 @@ impl PluginProcess {
         config: SupervisorConfig,
     ) -> RuntimeResult<Self> {
         let policy = AuthorizationPolicy::new(&plugin.manifest, approval)?;
-
         let permissions = policy.permissions().clone();
-
         let runtime_directory = create_runtime_directory(&config.runtime_directory)?;
-
         let socket_path = runtime_directory.path().join("ipc.sock");
-
         let plugin_id = plugin.manifest.plugin.id.clone();
 
         let (data_directory, ephemeral_data) = if policy.permissions().persistent_storage {
@@ -116,6 +104,9 @@ impl PluginProcess {
         let token = InstanceToken::generate()?;
         let token_hex = token.to_hex();
         let auth = InstanceAuth::new(connection_config.instance_id, token);
+
+        let resource_scope = ResourceScope::new(connection_config.instance_id)?;
+        let resource_limits = ResourceLimits::new(&plugin.manifest.resources)?;
 
         let service = PluginConnectionService::new(connection_config, auth, policy);
 
@@ -152,8 +143,11 @@ impl PluginProcess {
             .stderr(Stdio::null())
             .kill_on_drop(true);
 
-        let child = command.spawn()?;
+        let mut scoped_command = resource_scope.wrap(&command, &resource_limits);
 
+        let child = scoped_command.spawn()?;
+
+        drop(scoped_command);
         drop(command);
         drop(token_hex);
 
@@ -179,6 +173,7 @@ impl PluginProcess {
             shutdown_tx: Some(shutdown_tx),
             server_task: Some(server_task),
             config,
+            resource_scope,
         };
 
         if let Err(error) = process.wait_until_ready().await {
@@ -305,7 +300,6 @@ impl PluginProcess {
         if self.child.try_wait()?.is_none() && self.service.state() == ConnectionState::Ready {
             let request = host_command::Command::Shutdown(ShutdownRequest {
                 reason: "Host requested shutdown".into(),
-
                 grace_period_ms,
             });
 
@@ -325,7 +319,24 @@ impl PluginProcess {
         }
 
         let result = self.stop_server().await;
+        let scope_result = self.resource_scope.stop().await;
 
+        let child_result = async {
+            if self.child.try_wait()?.is_none() {
+                self.child.kill().await?;
+            }
+
+            self.child.wait().await?;
+
+            Ok::<(), RuntimeError>(())
+        }
+        .await;
+
+        let server_result = self.stop_server().await;
+
+        scope_result?;
+        child_result?;
+        server_result?;
         self.state = ProcessState::Stopped;
 
         result
