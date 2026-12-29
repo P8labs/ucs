@@ -1,6 +1,7 @@
 mod account;
 mod config;
 mod connection;
+mod conversation;
 mod events;
 mod handler;
 

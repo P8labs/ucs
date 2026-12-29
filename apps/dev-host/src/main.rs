@@ -1,5 +1,6 @@
 mod account;
 mod console;
+mod conversation;
 mod events;
 mod host;
 

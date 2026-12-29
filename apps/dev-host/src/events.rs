@@ -25,7 +25,18 @@ fn display(event: RuntimeEvent) {
                 println!("\n[ACCOUNT] {} ({})", account.display_name, account.id,);
             }
         }
+        Some(Event::ConversationUpdated(update)) => {
+            if let Some(conversation) = update.conversation {
+                let title: String = conversation
+                    .title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect();
 
+                println!("\n[CONVERSATION] {title}");
+            }
+        }
         Some(Event::AccountStatusChanged(update)) => {
             let status =
                 AccountStatus::try_from(update.status).unwrap_or(AccountStatus::Unspecified);

@@ -160,7 +160,15 @@ impl CommandDispatcher {
         }
 
         let result = match payload {
-            Response::Error(error) => Err(RuntimeError::CommandRejected { code: error.code }),
+            Response::Error(error) => Err(RuntimeError::CommandRejected {
+                code: error.code,
+                message: error
+                    .message
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect(),
+            }),
 
             response => Ok(response),
         };

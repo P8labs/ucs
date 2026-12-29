@@ -8,7 +8,7 @@ use ucs_plugin_protocol::v1::{
 
 use crate::{
     account::{AccountError, AccountManager},
-    events,
+    conversation, events,
 };
 
 pub struct Handler {
@@ -41,6 +41,12 @@ impl Handler {
 
                 emit_account_update(&result, &mut emitted);
 
+                if let Ok(account) = &result {
+                    for conversation in conversation::conversations(&account.id) {
+                        emitted.push(events::conversation_updated(conversation));
+                    }
+                }
+
                 Response::ConnectAccount(operation_response(request.account_id, result))
             }
 
@@ -65,6 +71,18 @@ impl Handler {
 
                 Response::RemoveAccount(operation_response(request.account_id, result))
             }
+
+            Some(Command::ListConversations(request)) => {
+                match conversation::list(&self.accounts, request) {
+                    Ok(response) => Response::ListConversations(response),
+                    Err(error) => Response::Error(CommandError {
+                        code: error.code() as i32,
+                        message: error.message().into(),
+                        retry_after_ms: None,
+                    }),
+                }
+            }
+
             Some(Command::Health(_)) => Response::Health(HealthResponse {
                 healthy: true,
 
@@ -143,12 +161,11 @@ fn emit_account_update(result: &Result<Account, AccountError>, emitted: &mut Vec
 mod tests {
     use super::*;
 
-    use ucs_plugin_protocol::v1::{HealthRequest, ListConversationsRequest, ShutdownRequest};
+    use ucs_plugin_protocol::v1::{HealthRequest, ShutdownRequest};
 
     fn command(payload: Command) -> HostCommand {
         HostCommand {
             correlation_id: "test-command".into(),
-
             command: Some(payload),
         }
     }
@@ -192,26 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_command() {
-        let mut handler = Handler::new();
-
-        let result = handler.handle(command(Command::ListConversations(
-            ListConversationsRequest::default(),
-        )));
-
-        assert!(!result.shutdown);
-
-        assert!(matches!(
-            result.response.response,
-
-            Some(Response::Error(error))
-                if error.code
-                    == ErrorCode::UnsupportedOperation
-                        as i32
-        ));
-    }
-
-    #[test]
     fn rejects_missing_command() {
         let mut handler = Handler::new();
 
@@ -251,7 +248,7 @@ mod tests {
                     && response.account_id == id
         ));
 
-        assert_eq!(result.events.len(), 2);
+        assert_eq!(result.events.len(), 5);
 
         assert!(matches!(
             &result.events[0].event,
@@ -267,6 +264,20 @@ mod tests {
                     && update.status
                         == AccountStatus::Connected as i32
         ));
+
+        for event in &result.events[2..] {
+            assert!(matches!(
+                &event.event,
+                Some(Event::ConversationUpdated(update))
+                    if update.conversation
+                        .as_ref()
+                        .and_then(|c| c.id.as_ref())
+                        .and_then(|id| id.source.as_ref())
+                        .is_some_and(|source| {
+                            source.account_id == id
+                        })
+            ));
+        }
     }
 
     #[test]

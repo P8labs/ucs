@@ -92,8 +92,8 @@ pub enum RuntimeError {
     #[error("Unexpected command response")]
     UnexpectedResponse,
 
-    #[error("Plugin rejected command with error code {code}")]
-    CommandRejected { code: i32 },
+    #[error("Plugin rejected command ({code}): {message}")]
+    CommandRejected { code: i32, message: String },
 
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),

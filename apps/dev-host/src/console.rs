@@ -6,12 +6,12 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
 
-use crate::{account::AccountSession, host::DevHost};
+use crate::{account::AccountSession, conversation::ConversationSession, host::DevHost};
 
 pub async fn run(host: &mut DevHost) -> Result<()> {
     let stdin = BufReader::new(tokio::io::stdin());
     let mut account = AccountSession::default();
-
+    let mut conversations = ConversationSession::default();
     let mut lines = stdin.lines();
     print_help();
 
@@ -28,7 +28,18 @@ pub async fn run(host: &mut DevHost) -> Result<()> {
         let result = match command {
             "" => continue,
             "connect" => account.connect(host, "Echo").await,
+            "conversations" => match account.id() {
+                Ok(id) => match conversations.refresh(host, id).await {
+                    Ok(()) => {
+                        conversations.show();
+                        Ok(())
+                    }
 
+                    Err(error) => Err(error),
+                },
+
+                Err(error) => Err(error),
+            },
             "account" => {
                 account.show();
                 Ok(())
@@ -36,17 +47,28 @@ pub async fn run(host: &mut DevHost) -> Result<()> {
 
             "restore" => account.restore(host).await,
 
-            "disconnect" => account.disconnect(host).await,
-
-            "remove" => account.remove(host).await,
             "health" => health(host).await,
 
             "status" => status(host),
 
             "capabilities" => capabilities(host),
+            "disconnect" => {
+                conversations.clear();
+
+                account.disconnect(host).await
+            }
+
+            "remove" => {
+                conversations.clear();
+
+                account.remove(host).await
+            }
 
             "restart" => {
+                conversations.clear();
+
                 account.clear();
+
                 restart(host).await
             }
 
@@ -150,6 +172,7 @@ fn print_help() {
     println!("  disconnect    Disconnect account");
     println!("  restore       Reconnect account");
     println!("  remove        Remove account");
+    println!("  conversations  List account conversations");
     println!("  status        Show plugin status");
     println!("  capabilities  Show effective capabilities");
     println!("  restart       Restart the plugin");
