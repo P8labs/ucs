@@ -1417,6 +1417,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ucs-echo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "ucs-plugin-protocol",
+ "ucs-runtime",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "ucs-models"
 version = "0.1.0"
 dependencies = [

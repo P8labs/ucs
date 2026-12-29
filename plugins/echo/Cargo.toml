@@ -1,0 +1,20 @@
+[package]
+name = "ucs-echo"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ucs-runtime.workspace = true
+ucs-plugin-protocol.workspace = true
+
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+
+uuid.workspace = true
+anyhow.workspace = true
+
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+zeroize.workspace = true

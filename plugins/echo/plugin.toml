@@ -4,13 +4,14 @@ manifest_version = 1
 id = "org.ucs.echo"
 name = "Echo"
 version = "0.1.0"
-description = "Local development plugin for UCS"
+description = "Reference development plugin for UCS"
 author = "P8labs"
 api_versions = [1]
 
 [runtime]
 type = "native"
 entrypoint = "ucs-echo"
+args = []
 
 [capabilities]
 provides = [
@@ -25,9 +26,9 @@ persistent_storage = false
 host_filesystem = false
 
 [resources]
-memory_mb = 32
+memory_mb = 64
 cpu_percent = 25
-max_processes = 8
+max_processes = 16
 
 [restart]
 policy = "on-failure"
