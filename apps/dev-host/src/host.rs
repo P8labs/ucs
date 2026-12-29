@@ -8,6 +8,7 @@ use ucs_models::Capability;
 
 use ucs_runtime::{
     connection::PluginConnectionService,
+    events::RuntimeEvent,
     manifest::load_plugin,
     security::PluginApproval,
     supervisor::{PluginStatus, PluginSupervisor, ProcessState, SupervisorConfig},
@@ -68,6 +69,10 @@ impl DevHost {
         self.supervisor.start(&self.plugin_id).await?;
 
         self.wait_until_running().await
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
+        self.supervisor.subscribe_events()
     }
 
     async fn wait_until_running(&self) -> Result<()> {

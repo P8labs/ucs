@@ -6,13 +6,13 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
 
-use crate::host::DevHost;
+use crate::{account::AccountSession, host::DevHost};
 
 pub async fn run(host: &mut DevHost) -> Result<()> {
     let stdin = BufReader::new(tokio::io::stdin());
+    let mut account = AccountSession::default();
 
     let mut lines = stdin.lines();
-
     print_help();
 
     loop {
@@ -27,14 +27,28 @@ pub async fn run(host: &mut DevHost) -> Result<()> {
 
         let result = match command {
             "" => continue,
+            "connect" => account.connect(host, "Echo").await,
 
+            "account" => {
+                account.show();
+                Ok(())
+            }
+
+            "restore" => account.restore(host).await,
+
+            "disconnect" => account.disconnect(host).await,
+
+            "remove" => account.remove(host).await,
             "health" => health(host).await,
 
             "status" => status(host),
 
             "capabilities" => capabilities(host),
 
-            "restart" => restart(host).await,
+            "restart" => {
+                account.clear();
+                restart(host).await
+            }
 
             "help" => {
                 print_help();
@@ -131,6 +145,11 @@ fn print_help() {
     println!("\nAvailable commands:");
 
     println!("  health        Check plugin health");
+    println!("  connect       Create Echo account");
+    println!("  account       Show selected account");
+    println!("  disconnect    Disconnect account");
+    println!("  restore       Reconnect account");
+    println!("  remove        Remove account");
     println!("  status        Show plugin status");
     println!("  capabilities  Show effective capabilities");
     println!("  restart       Restart the plugin");

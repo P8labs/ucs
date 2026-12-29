@@ -160,6 +160,10 @@ impl Connection {
             self.send(plugin_envelope::Payload::Response(result.response))
                 .await?;
 
+            for event in result.events {
+                self.send(plugin_envelope::Payload::Event(event)).await?;
+            }
+
             if result.shutdown {
                 // Close our outgoing stream after queuing
                 // the shutdown acknowledgement.

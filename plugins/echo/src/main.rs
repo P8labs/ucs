@@ -1,5 +1,7 @@
+mod account;
 mod config;
 mod connection;
+mod events;
 mod handler;
 
 use anyhow::Result;

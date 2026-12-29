@@ -1,4 +1,6 @@
+mod account;
 mod console;
+mod events;
 mod host;
 
 use std::path::PathBuf;
@@ -26,6 +28,9 @@ async fn main() -> Result<()> {
     println!("Loading plugin from {}...", package_directory.display(),);
 
     let mut host = DevHost::new(package_directory)?;
+
+    let receiver = host.subscribe_events();
+    let event_task = tokio::spawn(events::listen(receiver));
 
     println!("Registered {}", host.plugin_id(),);
 
@@ -55,6 +60,9 @@ async fn main() -> Result<()> {
     println!("\nStopping plugin...");
 
     let shutdown_result = host.shutdown().await;
+
+    event_task.abort();
+    let _ = event_task.await;
 
     shutdown_result?;
 
