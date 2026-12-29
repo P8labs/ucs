@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 

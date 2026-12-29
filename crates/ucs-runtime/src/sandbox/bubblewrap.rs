@@ -6,7 +6,14 @@ use std::{
 
 use tokio::process::Command;
 
-use crate::{RuntimeError, RuntimeResult};
+use crate::{
+    RuntimeError, RuntimeResult,
+    sandbox::{
+        SandboxConfig,
+        paths::{DATA_DIRECTORY, PLUGIN_DIRECTORY, SOCKET_DIRECTORY, SOCKET_PATH, TEMP_DIRECTORY},
+        sandbox_entrypoint, validate_config,
+    },
+};
 
 use super::SandboxBackend;
 
@@ -94,5 +101,109 @@ impl Bubblewrap {
         }
 
         Ok(())
+    }
+
+    pub fn command(&self, config: &SandboxConfig, args: &[String]) -> RuntimeResult<Command> {
+        validate_config(config)?;
+
+        let entrypoint = sandbox_entrypoint(config)?;
+
+        let mut command = Command::new(&self.executable);
+
+        command
+            .env_clear()
+            .kill_on_drop(true)
+            // Namespace isolation.
+            .arg("--unshare-all")
+            // Process lifecycle.
+            .arg("--die-with-parent")
+            .arg("--new-session")
+            // Drop Linux capabilities.
+            .args(["--cap-drop", "ALL"]);
+
+        if config.permissions.network {
+            command.arg("--share-net");
+        }
+
+        Self::mount_system_runtime(&mut command);
+
+        Self::mount_plugin_resources(&mut command, config);
+
+        if config.permissions.network {
+            Self::mount_network_configuration(&mut command);
+        }
+
+        command
+            .args(["--chdir", PLUGIN_DIRECTORY])
+            .args(["--setenv", "PATH", "/usr/bin:/bin"])
+            .args(["--setenv", "LANG", "C.UTF-8"])
+            .args(["--setenv", "HOME", DATA_DIRECTORY])
+            .args(["--setenv", "TMPDIR", TEMP_DIRECTORY])
+            .arg("--")
+            .arg(entrypoint)
+            .args(args);
+
+        Ok(command)
+    }
+
+    fn mount_system_runtime(command: &mut Command) {
+        command.args([
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/bin",
+            "/bin",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind-try",
+            "/lib64",
+            "/lib64",
+            "--dir",
+            "/etc",
+            "--ro-bind-try",
+            "/etc/ld.so.cache",
+            "/etc/ld.so.cache",
+            "--ro-bind-try",
+            "/etc/ssl/certs",
+            "/etc/ssl/certs",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            TEMP_DIRECTORY,
+            "--dir",
+            "/run",
+        ]);
+    }
+
+    fn mount_plugin_resources(command: &mut Command, config: &SandboxConfig) {
+        command
+            .arg("--ro-bind")
+            .arg(&config.package_directory)
+            .arg(PLUGIN_DIRECTORY)
+            .arg("--bind")
+            .arg(&config.data_directory)
+            .arg(DATA_DIRECTORY)
+            .args(["--dir", SOCKET_DIRECTORY])
+            .arg("--ro-bind")
+            .arg(&config.socket_path)
+            .arg(SOCKET_PATH);
+    }
+
+    fn mount_network_configuration(command: &mut Command) {
+        command.args([
+            "--ro-bind-try",
+            "/etc/resolv.conf",
+            "/etc/resolv.conf",
+            "--ro-bind-try",
+            "/etc/hosts",
+            "/etc/hosts",
+            "--ro-bind-try",
+            "/etc/nsswitch.conf",
+            "/etc/nsswitch.conf",
+        ]);
     }
 }

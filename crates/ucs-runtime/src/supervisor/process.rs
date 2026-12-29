@@ -7,11 +7,7 @@ use std::{
 
 use tempfile::TempDir;
 
-use tokio::{
-    process::{Child, Command},
-    sync::oneshot,
-    task::JoinHandle,
-};
+use tokio::{process::Child, sync::oneshot, task::JoinHandle};
 
 use tonic::transport::Server;
 
@@ -24,6 +20,7 @@ use crate::{
     RuntimeError, RuntimeResult,
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
     manifest::LoadedPlugin,
+    sandbox::{Bubblewrap, SandboxConfig, paths},
     security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval},
     transport::unix::UnixSocket,
 };
@@ -88,6 +85,8 @@ impl PluginProcess {
     ) -> RuntimeResult<Self> {
         let policy = AuthorizationPolicy::new(&plugin.manifest, approval)?;
 
+        let permissions = policy.permissions().clone();
+
         let runtime_directory = create_runtime_directory(&config.runtime_directory)?;
 
         let socket_path = runtime_directory.path().join("ipc.sock");
@@ -108,12 +107,7 @@ impl PluginProcess {
             (directory.path().to_path_buf(), Some(directory))
         };
 
-        let data_directory_string = data_directory
-            .to_str()
-            .ok_or(RuntimeError::InvalidSupervisorConfig)?
-            .to_owned();
-
-        let connection_config = ConnectionConfig::new(&plugin_id, data_directory_string);
+        let connection_config = ConnectionConfig::new(&plugin_id, paths::DATA_DIRECTORY);
 
         let instance_id = connection_config.instance_id.to_string();
 
@@ -133,20 +127,26 @@ impl PluginProcess {
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-        let mut command = Command::new(&plugin.entrypoint);
+        let sandbox = Bubblewrap::discover()?;
+
+        let sandbox_config = SandboxConfig {
+            package_directory: plugin.directory.clone(),
+            entrypoint: plugin.entrypoint.clone(),
+            data_directory: data_directory.clone(),
+            socket_path: socket_path.clone(),
+            permissions,
+            resources: plugin.manifest.resources.clone(),
+        };
+
+        let mut command = sandbox.command(&sandbox_config, &plugin.manifest.runtime.args)?;
 
         command
-            .args(&plugin.manifest.runtime.args)
-            .current_dir(&plugin.directory)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("LANG", "C.UTF-8")
             .env("UCS_PLUGIN_ID", &plugin_id)
             .env("UCS_INSTANCE_ID", &instance_id)
+            .env("UCS_INSTANCE_TOKEN", token_hex.as_str())
             .env("UCS_SOCKET_PATH", &socket_path)
             .env("UCS_DATA_DIR", &data_directory)
             .env("UCS_HOST_VERSION", &host_version)
-            .env("UCS_INSTANCE_TOKEN", token_hex.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -170,23 +170,14 @@ impl PluginProcess {
 
         let mut process = Self {
             plugin_id,
-
             child,
-
             service,
-
             state: ProcessState::Starting,
-
             socket_path,
-
             _runtime_directory: runtime_directory,
-
             _ephemeral_data: ephemeral_data,
-
             shutdown_tx: Some(shutdown_tx),
-
             server_task: Some(server_task),
-
             config,
         };
 

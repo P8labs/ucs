@@ -88,10 +88,10 @@ impl RelayState {
             .collect();
 
         for session_id in sessions {
-            if let Some(session) = self.sessions.remove(&session_id) {
-                if let Some(peer) = session.peer(address) {
-                    self.send(peer, RelayPacket::SessionClosed { session_id });
-                }
+            if let Some(session) = self.sessions.remove(&session_id)
+                && let Some(peer) = session.peer(address)
+            {
+                self.send(peer, RelayPacket::SessionClosed { session_id });
             }
         }
     }
