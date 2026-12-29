@@ -19,6 +19,7 @@ use ucs_plugin_protocol::{
 use crate::{
     RuntimeError, RuntimeResult,
     connection::{ConnectionConfig, ConnectionState, PluginConnectionService},
+    events::EventBus,
     manifest::LoadedPlugin,
     sandbox::{Bubblewrap, ResourceLimits, ResourceScope, SandboxConfig, paths},
     security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval},
@@ -48,6 +49,7 @@ impl PluginProcess {
         plugin: &LoadedPlugin,
         approval: &PluginApproval,
         config: SupervisorConfig,
+        event_bus: EventBus,
     ) -> RuntimeResult<Self> {
         let policy = AuthorizationPolicy::new(&plugin.manifest, approval)?;
         let permissions = policy.permissions().clone();
@@ -82,7 +84,7 @@ impl PluginProcess {
         let resource_scope = ResourceScope::new(connection_config.instance_id)?;
         let resource_limits = ResourceLimits::new(&plugin.manifest.resources)?;
 
-        let service = PluginConnectionService::new(connection_config, auth, policy);
+        let service = PluginConnectionService::new(connection_config, auth, policy, event_bus);
 
         let (socket, incoming) = UnixSocket::bind(&socket_path)?;
 

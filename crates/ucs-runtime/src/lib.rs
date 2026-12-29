@@ -1,6 +1,7 @@
 pub mod connection;
 pub mod dispatcher;
 pub mod error;
+pub mod events;
 pub mod manifest;
 pub mod sandbox;
 pub mod security;

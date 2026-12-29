@@ -15,6 +15,7 @@ use ucs_plugin_protocol::v1::{
 };
 
 use ucs_models::Capability as ModelCapability;
+use ucs_runtime::events::EventBus;
 use ucs_runtime::manifest::parse_manifest;
 use ucs_runtime::security::{AuthorizationPolicy, InstanceAuth, InstanceToken, PluginApproval};
 use ucs_runtime::{
@@ -79,7 +80,8 @@ provides = ["send_text", "receive_text"]
 
         let auth = InstanceAuth::new(config.instance_id, InstanceToken::generate().unwrap());
 
-        let service = PluginConnectionService::new(config, auth.clone(), policy);
+        let service =
+            PluginConnectionService::new(config, auth.clone(), policy, EventBus::default());
         let grpc_service = PluginHostServer::new(service.clone())
             .max_decoding_message_size(MAX_GRPC_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE);

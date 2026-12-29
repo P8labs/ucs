@@ -4,6 +4,7 @@ use tokio::sync::watch;
 
 use crate::{
     connection::{ConnectionState, PluginConnectionService},
+    events::EventBus,
     manifest::LoadedPlugin,
     security::PluginApproval,
 };
@@ -17,7 +18,7 @@ pub(crate) struct PluginWorker {
     pub plugin: LoadedPlugin,
     pub approval: PluginApproval,
     pub config: SupervisorConfig,
-
+    pub event_bus: EventBus,
     pub status: watch::Sender<PluginStatus>,
 
     pub stop: watch::Receiver<bool>,
@@ -126,6 +127,7 @@ impl PluginWorker {
                     &self.plugin,
                     &self.approval,
                     self.config.clone(),
+                    self.event_bus.clone(),
                 ) => result,
             };
 

@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    RuntimeError, RuntimeResult, connection::PluginConnectionService, manifest::LoadedPlugin,
+    RuntimeError, RuntimeResult,
+    connection::PluginConnectionService,
+    events::{EventBus, RuntimeEvent},
+    manifest::LoadedPlugin,
     security::PluginApproval,
 };
 
@@ -11,7 +14,6 @@ use super::{PluginStatus, SupervisorConfig, worker::PluginWorker};
 
 struct WorkerHandle {
     stop: watch::Sender<bool>,
-
     task: JoinHandle<()>,
 }
 
@@ -19,15 +21,13 @@ struct RegisteredPlugin {
     plugin: LoadedPlugin,
     approval: PluginApproval,
     status: watch::Sender<PluginStatus>,
-
     connection: watch::Sender<Option<PluginConnectionService>>,
-
     worker: Option<WorkerHandle>,
 }
 
 pub struct PluginSupervisor {
     config: SupervisorConfig,
-
+    event_bus: EventBus,
     plugins: HashMap<String, RegisteredPlugin>,
 }
 
@@ -35,9 +35,13 @@ impl PluginSupervisor {
     pub fn new(config: SupervisorConfig) -> Self {
         Self {
             config,
-
+            event_bus: EventBus::default(),
             plugins: HashMap::new(),
         }
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
+        self.event_bus.subscribe()
     }
 
     pub fn register(
@@ -110,7 +114,7 @@ impl PluginSupervisor {
             plugin: entry.plugin.clone(),
             approval: entry.approval.clone(),
             config: self.config.clone(),
-
+            event_bus: self.event_bus.clone(),
             status: entry.status.clone(),
 
             stop: stop_rx,

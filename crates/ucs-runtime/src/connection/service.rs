@@ -17,6 +17,7 @@ use ucs_plugin_protocol::v1::{
 use crate::{
     RuntimeError, RuntimeResult,
     dispatcher::CommandDispatcher,
+    events::{EventBus, RuntimeEvent},
     security::{AuthorizationPolicy, InstanceAuth},
 };
 
@@ -30,10 +31,16 @@ pub struct PluginConnectionService {
     dispatcher: Arc<Mutex<Option<CommandDispatcher>>>,
     policy: Arc<Mutex<AuthorizationPolicy>>,
     connected: Arc<AtomicBool>,
+    event_bus: EventBus,
 }
 
 impl PluginConnectionService {
-    pub fn new(config: ConnectionConfig, auth: InstanceAuth, policy: AuthorizationPolicy) -> Self {
+    pub fn new(
+        config: ConnectionConfig,
+        auth: InstanceAuth,
+        policy: AuthorizationPolicy,
+        event_bus: EventBus,
+    ) -> Self {
         let (state, _) = watch::channel(ConnectionState::AwaitingHello);
 
         Self {
@@ -43,6 +50,7 @@ impl PluginConnectionService {
             state,
             connected: Arc::new(AtomicBool::new(false)),
             dispatcher: Arc::new(Mutex::new(None)),
+            event_bus,
         }
     }
 
@@ -53,9 +61,7 @@ impl PluginConnectionService {
     pub fn state(&self) -> ConnectionState {
         *self.state.borrow()
     }
-}
 
-impl PluginConnectionService {
     pub async fn send_command(&self, command: Command) -> RuntimeResult<CommandResponse> {
         let dispatcher = {
             let slot = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner());
@@ -151,6 +157,7 @@ impl PluginHost for PluginConnectionService {
         let state = self.state.clone();
         let dispatcher_slot = self.dispatcher.clone();
         let policy = self.policy.clone();
+        let event_bus = self.event_bus.clone();
 
         tokio::spawn(async move {
             let _guard = guard;
@@ -264,6 +271,12 @@ impl PluginHost for PluginConnectionService {
 
                                 break;
                             }
+
+                            event_bus.publish(RuntimeEvent::new(
+                                config.expected_plugin_id.clone(),
+                                config.instance_id,
+                                event,
+                            ));
 
                             tracing::debug!("Authorized plugin event received");
                         }
