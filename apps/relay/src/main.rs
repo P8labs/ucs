@@ -1,6 +1,7 @@
 mod config;
 mod connection;
 
+mod personal;
 mod router;
 mod security;
 mod server;

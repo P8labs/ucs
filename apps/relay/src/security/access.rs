@@ -34,15 +34,18 @@ impl AccessControl {
     }
 
     pub fn classify(&self, address: &str, public_key: &[u8; 32]) -> ClientRole {
-        match &self.owner {
-            Some(owner) if owner.matches(address, public_key) => ClientRole::Owner,
-
-            _ => ClientRole::Native,
+        if self.mode() == RelayMode::Personal
+            && let Some(owner) = &self.owner
+            && owner.matches(address, public_key)
+        {
+            return ClientRole::Owner;
         }
+
+        ClientRole::Native
     }
 
     pub fn authorize_personal(&self, role: ClientRole) -> Result<(), PersonalErrorCode> {
-        if self.mode != RelayMode::Personal {
+        if self.mode() != RelayMode::Personal {
             return Err(PersonalErrorCode::PersonalModeRequired);
         }
 
@@ -62,60 +65,11 @@ impl AccessControl {
     }
 }
 
-use ucs_protocol::personal::{PersonalRequest, PersonalResponse, PersonalResult};
-
-impl AccessControl {
-    pub fn check_personal_request(
-        &self,
-        role: ClientRole,
-        request: &PersonalRequest,
-    ) -> Option<PersonalResponse> {
-        if let Err(code) = self.authorize_personal(role) {
-            return Some(PersonalResponse::error(
-                request.request_id,
-                code,
-                "Personal access denied",
-            ));
-        }
-
-        if request.request_id.is_nil() {
-            return Some(PersonalResponse::error(
-                request.request_id,
-                PersonalErrorCode::InvalidArgument,
-                "Invalid request ID",
-            ));
-        }
-
-        None
-    }
-
-    pub fn handle_development_request(
-        &self,
-        role: ClientRole,
-        request: PersonalRequest,
-    ) -> PersonalResponse {
-        if let Some(response) = self.check_personal_request(role, &request) {
-            return response;
-        }
-
-        PersonalResponse::new(
-            request.request_id,
-            PersonalResult::Error {
-                code: PersonalErrorCode::UnsupportedOperation,
-
-                message: "Personal service is not implemented yet".into(),
-            },
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use ed25519_dalek::SigningKey;
-
-    use ucs_protocol::personal::{PersonalOperation, PersonalResult};
 
     fn public_key(seed: u8) -> [u8; 32] {
         SigningKey::from_bytes(&[seed; 32])
@@ -198,42 +152,53 @@ mod tests {
     fn permits_other_native_identities() {
         assert!(personal().permits_identity("alice", &public_key(2),));
     }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    use ucs_crypto::Identity;
 
     #[test]
-    fn rejects_nil_request_id() {
-        let request = PersonalRequest {
-            request_id: uuid::Uuid::nil(),
+    fn public_client_is_native() {
+        let identity = Identity::generate();
+        let access = AccessControl::public();
 
-            operation: PersonalOperation::ListPlugins,
-        };
-
-        let response = personal().handle_development_request(ClientRole::Owner, request);
-
-        assert!(matches!(
-            response.result,
-            PersonalResult::Error {
-                code: PersonalErrorCode::InvalidArgument,
-                ..
-            }
-        ));
+        assert_eq!(
+            access.classify("alice.com", &identity.public_key(),),
+            ClientRole::Native,
+        );
     }
 
     #[test]
-    fn preserves_request_correlation() {
-        let request = PersonalRequest::new(PersonalOperation::ListPlugins);
+    fn owner_requires_matching_address_and_key() {
+        let alice = Identity::generate();
+        let bob = Identity::generate();
 
-        let id = request.request_id;
+        let owner =
+            OwnerIdentity::new("alice.com".to_string(), &hex::encode(alice.public_key())).unwrap();
 
-        let response = personal().handle_development_request(ClientRole::Native, request);
+        let access = AccessControl::personal(owner);
 
-        assert_eq!(response.request_id, id,);
+        assert_eq!(
+            access.classify("alice.com", &alice.public_key(),),
+            ClientRole::Owner,
+        );
 
-        assert!(matches!(
-            response.result,
-            PersonalResult::Error {
-                code: PersonalErrorCode::Unauthorized,
-                ..
-            }
-        ));
+        assert_eq!(
+            access.classify("bob.com", &bob.public_key(),),
+            ClientRole::Native,
+        );
+
+        assert_eq!(
+            access.classify("alice.com", &bob.public_key(),),
+            ClientRole::Native,
+        );
+
+        assert_eq!(
+            access.classify("bob.com", &alice.public_key(),),
+            ClientRole::Native,
+        );
     }
 }

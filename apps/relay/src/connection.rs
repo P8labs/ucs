@@ -6,13 +6,13 @@ use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 use tokio_rustls::server::TlsStream;
 use tokio_util::codec::Framed;
 use tracing::info;
-use ucs_protocol::{Packet, RelayCodec, RelayPacket};
+use ucs_protocol::{ClientPacket, Packet, RelayCodec, RelayPacket};
 use ucs_storage::IdentityRegistry;
 use uuid::Uuid;
 
 use crate::{
     router,
-    security::{AccessControl, authentication::authenticate, enforce_identity},
+    security::{AccessControl, ClientRole, authentication::authenticate, enforce_identity},
     state::{Client, SharedState},
 };
 
@@ -43,15 +43,23 @@ pub async fn handle(
             message: rejection.message().to_owned(),
         };
 
-        let _ = transport.send(Packet::new(packet)).await;
+        let _ = timeout(WRITE_TIMEOUT, transport.send(Packet::new(packet))).await;
 
         anyhow::bail!("{}", rejection.message());
     }
+
     let address = authenticated.address;
     let public_key = authenticated.public_key;
 
-    let connection_id = Uuid::new_v4();
+    let role = access.classify(&address, &public_key);
 
+    tracing::debug!(
+        address = %address,
+        role = ?role,
+        "Authenticated client role assigned"
+    );
+
+    let connection_id = Uuid::new_v4();
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
 
     let registered = {
@@ -64,7 +72,7 @@ pub async fn handle(
                 address.clone(),
                 Client {
                     id: connection_id,
-                    sender: tx,
+                    sender: tx.clone(),
                     public_key,
                 },
             );
@@ -88,13 +96,14 @@ pub async fn handle(
 
     info!(
         %address,
+        ?role,
         fingerprint = %ucs_crypto::identity::fingerprint(
             &public_key
         ),
         "Client authenticated"
     );
 
-    let result = run_connection(transport, &address, state.clone(), rx, access).await;
+    let result = run_connection(transport, &address, state.clone(), tx, rx, access, role).await;
 
     state.lock().await.remove_client(&address, connection_id);
 
@@ -105,12 +114,15 @@ pub async fn handle(
 
     result
 }
+
 async fn run_connection(
     mut framed: Transport,
     address: &str,
     state: SharedState,
+    outbound_sender: mpsc::Sender<RelayPacket>,
     mut rx: mpsc::Receiver<RelayPacket>,
     access: Arc<AccessControl>,
+    role: ClientRole,
 ) -> Result<()> {
     timeout(
         WRITE_TIMEOUT,
@@ -127,9 +139,21 @@ async fn run_connection(
         while let Some(incoming) = reader.next().await {
             let packet = incoming?;
 
-            let mut state = state.lock().await;
+            match packet.body {
+                ClientPacket::Personal { request } => {
+                    let response = crate::personal::dispatch(&access, role, request);
 
-            router::route(&mut state, address, packet.body);
+                    outbound_sender.try_send(RelayPacket::PersonalResponse {
+                        response: *response,
+                    })?;
+                }
+
+                packet => {
+                    let mut state = state.lock().await;
+
+                    router::route(&mut state, address, packet);
+                }
+            }
         }
 
         Ok::<(), anyhow::Error>(())
