@@ -13,7 +13,7 @@ mod plugins;
 #[cfg(target_os = "linux")]
 use plugins::{PluginConfig, PluginManager};
 
-use crate::{config::RelayConfig, storage::RelayStorage};
+use crate::{config::RelayConfig, personal::PersonalEventHub, storage::RelayStorage};
 use anyhow::Result;
 
 #[tokio::main]
@@ -23,6 +23,7 @@ async fn main() -> Result<()> {
 
     let storage = RelayStorage::open().await?;
     let identities = storage.identities().clone();
+    let personal_events = PersonalEventHub::new();
 
     #[cfg(target_os = "linux")]
     let mut plugin_manager = {
@@ -80,7 +81,7 @@ async fn main() -> Result<()> {
     }
 
     let server_result: anyhow::Result<()> = tokio::select! {
-        result = server::run(config, identities) => {
+        result = server::run(config, identities, personal_events.clone()) => {
             result
         }
 

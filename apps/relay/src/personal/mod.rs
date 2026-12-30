@@ -1,7 +1,12 @@
 mod authorization;
+mod events;
+mod subscription;
+
+pub use events::PersonalEventHub;
+pub use subscription::PersonalSubscription;
 
 use ucs_protocol::personal::{
-    PersonalErrorCode, PersonalRequest, PersonalResponse, PersonalResult,
+    PersonalErrorCode, PersonalOperation, PersonalRequest, PersonalResponse, PersonalResult,
 };
 
 use crate::security::{AccessControl, ClientRole};
@@ -10,16 +15,37 @@ pub fn dispatch(
     access: &AccessControl,
     role: ClientRole,
     request: PersonalRequest,
-) -> Box<PersonalResponse> {
+    hub: &PersonalEventHub,
+    subscription: &mut PersonalSubscription,
+) -> PersonalResponse {
     if let Err(response) = authorization::authorize_request(access, role, &request) {
-        return response;
+        return *response;
     }
 
-    Box::new(PersonalResponse {
-        request_id: request.request_id,
-        result: PersonalResult::Error {
+    let result = match request.operation {
+        PersonalOperation::SubscribeEvents => {
+            subscription.subscribe(hub);
+
+            PersonalResult::Subscribed
+        }
+
+        PersonalOperation::UnsubscribeEvents => {
+            subscription.unsubscribe();
+
+            PersonalResult::Unsubscribed
+        }
+
+        _ => PersonalResult::Error {
             code: PersonalErrorCode::UnsupportedOperation,
             message: "Personal operation not implemented".to_owned(),
         },
-    })
+    };
+
+    PersonalResponse {
+        request_id: request.request_id,
+        result,
+    }
 }
+
+#[cfg(test)]
+mod tests;

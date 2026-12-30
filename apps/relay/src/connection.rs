@@ -11,6 +11,7 @@ use ucs_storage::IdentityRegistry;
 use uuid::Uuid;
 
 use crate::{
+    personal::{PersonalEventHub, PersonalSubscription},
     router,
     security::{AccessControl, ClientRole, authentication::authenticate, enforce_identity},
     state::{Client, SharedState},
@@ -21,11 +22,19 @@ type Transport = Framed<TlsStream<TcpStream>, RelayCodec>;
 const CHANNEL_CAPACITY: usize = 64;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+struct ConnectionContext {
+    state: SharedState,
+    access: Arc<AccessControl>,
+    role: ClientRole,
+    personal_events: PersonalEventHub,
+}
+
 pub async fn handle(
     stream: TlsStream<TcpStream>,
     state: SharedState,
     access: Arc<AccessControl>,
     identities: IdentityRegistry,
+    personal_events: PersonalEventHub,
 ) -> Result<()> {
     let mut transport = Framed::new(stream, RelayCodec::new());
 
@@ -103,7 +112,14 @@ pub async fn handle(
         "Client authenticated"
     );
 
-    let result = run_connection(transport, &address, state.clone(), tx, rx, access, role).await;
+    let context = ConnectionContext {
+        state: state.clone(),
+        access,
+        role,
+        personal_events,
+    };
+
+    let result = run_connection(transport, &address, tx, rx, context).await;
 
     state.lock().await.remove_client(&address, connection_id);
 
@@ -118,40 +134,87 @@ pub async fn handle(
 async fn run_connection(
     mut framed: Transport,
     address: &str,
-    state: SharedState,
     outbound_sender: mpsc::Sender<RelayPacket>,
     mut rx: mpsc::Receiver<RelayPacket>,
-    access: Arc<AccessControl>,
-    role: ClientRole,
+    context: ConnectionContext,
 ) -> Result<()> {
     timeout(
         WRITE_TIMEOUT,
         framed.send(Packet::new(RelayPacket::Welcome {
             address: address.to_owned(),
-            mode: access.mode(),
+            mode: context.access.mode(),
         })),
     )
     .await??;
 
     let (mut writer, mut reader) = framed.split();
 
+    let mut subscription = PersonalSubscription::new();
+
     let read_loop = async {
-        while let Some(incoming) = reader.next().await {
-            let packet = incoming?;
+        loop {
+            tokio::select! {
+                incoming = reader.next() => {
+                    let Some(incoming) = incoming else {
+                        break;
+                    };
 
-            match packet.body {
-                ClientPacket::Personal { request } => {
-                    let response = crate::personal::dispatch(&access, role, request);
+                    let packet = incoming?;
 
-                    outbound_sender.try_send(RelayPacket::PersonalResponse {
-                        response: *response,
-                    })?;
+                    match packet.body {
+                        ClientPacket::Personal {
+                            request,
+                        } => {
+                            let response =
+                                crate::personal::dispatch(
+                                    &context.access,
+                                    context.role,
+                                    request,
+                                    &context.personal_events,
+                                    &mut subscription,
+                                );
+
+                            outbound_sender.try_send(
+                                RelayPacket::PersonalResponse {
+                                    response,
+                                },
+                            )?;
+                        }
+
+                        packet => {
+                            let mut state =
+                                context.state.lock().await;
+
+                            router::route(
+                                &mut state,
+                                address,
+                                packet,
+                            );
+                        }
+                    }
                 }
 
-                packet => {
-                    let mut state = state.lock().await;
+                event = subscription.recv(),
+                    if subscription.is_subscribed() =>
+                {
+                    let event = event?;
 
-                    router::route(&mut state, address, packet);
+                    // Defense in depth: verify the
+                    // connection's authorization again.
+                    if context.access
+                        .authorize_personal(context.role)
+                        .is_err()
+                    {
+                        anyhow::bail!(
+                            "Unauthorized personal event subscription"
+                        );
+                    }
+
+                    outbound_sender.try_send(
+                        RelayPacket::PersonalEvent {
+                            event,
+                        },
+                    )?;
                 }
             }
         }

@@ -9,11 +9,15 @@ use tracing::{info, warn};
 use ucs_storage::IdentityRegistry;
 use ucs_transport::tls::{accept_tls, server_acceptor};
 
-use crate::{config::RelayConfig, connection, state::RelayState};
+use crate::{config::RelayConfig, connection, personal::PersonalEventHub, state::RelayState};
 
 const MAX_CONNECTIONS: usize = 256;
 
-pub async fn run(config: RelayConfig, identities: IdentityRegistry) -> Result<()> {
+pub async fn run(
+    config: RelayConfig,
+    identities: IdentityRegistry,
+    personal_events: PersonalEventHub,
+) -> Result<()> {
     let acceptor = server_acceptor(&config.tls_certificate, &config.tls_private_key)
         .context("Failed to initialize relay TLS")?;
 
@@ -36,6 +40,7 @@ pub async fn run(config: RelayConfig, identities: IdentityRegistry) -> Result<()
     loop {
         let (stream, peer) = listener.accept().await?;
         let identities = identities.clone();
+        let personal_events = personal_events.clone();
 
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             warn!(
@@ -72,7 +77,9 @@ pub async fn run(config: RelayConfig, identities: IdentityRegistry) -> Result<()
                 "Encrypted transport established"
             );
 
-            if let Err(error) = connection::handle(stream, state, access, identities).await {
+            if let Err(error) =
+                connection::handle(stream, state, access, identities, personal_events).await
+            {
                 warn!(
                     %peer,
                     %error,
