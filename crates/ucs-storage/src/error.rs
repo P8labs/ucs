@@ -1,0 +1,21 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("Database operation failed: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error("Storage I/O operation failed: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Invalid database path")]
+    InvalidDatabasePath,
+
+    #[error("Unsupported database schema version: {0}")]
+    UnsupportedSchemaVersion(i64),
+
+    #[error("Invalid database schema")]
+    InvalidSchema,
+}
+
+pub type StorageResult<T> = Result<T, StorageError>;
