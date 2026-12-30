@@ -1,0 +1,194 @@
+use ucs_protocol::personal::{PersonalErrorCode, PersonalResult};
+
+use super::{
+    mapping::operation_error,
+    validation::{normalize_display_name, validate_plugin_id},
+};
+
+use crate::personal::PersonalService;
+
+#[cfg(target_os = "linux")]
+use {
+    super::mapping::account_error,
+    ucs_models::{AccountStatus, Capability},
+    ucs_plugin_protocol::v1::{
+        ConnectAccountRequest, host_command::Command, plugin_response::Response,
+    },
+    ucs_protocol::personal::{AccountConnectOutcome, PluginState},
+    ucs_runtime::connection::PluginConnectionService,
+};
+
+#[cfg(target_os = "linux")]
+async fn resolve_plugin(
+    service: &PersonalService,
+    plugin_id: &str,
+) -> Result<(PluginConnectionService, Vec<Capability>), PersonalResult> {
+    let manager = service.plugins().ok_or_else(|| {
+        operation_error(
+            PersonalErrorCode::PluginUnavailable,
+            "Plugin runtime is unavailable",
+        )
+    })?;
+
+    let manager = manager.read().await;
+
+    let plugin = manager
+        .list()
+        .into_iter()
+        .find(|plugin| plugin.id == plugin_id)
+        .ok_or_else(|| operation_error(PersonalErrorCode::NotFound, "Plugin not found"))?;
+
+    if plugin.state != PluginState::Running {
+        return Err(operation_error(
+            PersonalErrorCode::PluginUnavailable,
+            "Plugin is not running",
+        ));
+    }
+
+    let connection = manager.connection(plugin_id).map_err(|_| {
+        operation_error(
+            PersonalErrorCode::PluginUnavailable,
+            "Plugin connection is unavailable",
+        )
+    })?;
+
+    let capabilities = connection.effective_capabilities().into_iter().collect();
+
+    Ok((connection, capabilities))
+}
+
+pub async fn add_account(
+    service: &PersonalService,
+    plugin_id: &str,
+    display_name: &str,
+) -> PersonalResult {
+    if validate_plugin_id(plugin_id).is_err() {
+        return operation_error(
+            PersonalErrorCode::InvalidArgument,
+            "Invalid plugin identifier",
+        );
+    }
+
+    let display_name = match normalize_display_name(display_name) {
+        Ok(name) => name,
+
+        Err(_) => {
+            return operation_error(
+                PersonalErrorCode::InvalidArgument,
+                "Invalid account display name",
+            );
+        }
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        connect_account(service, plugin_id, &display_name).await
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (service, display_name);
+
+        operation_error(
+            PersonalErrorCode::PluginUnavailable,
+            "Plugin runtime requires Linux",
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn connect_account(
+    service: &PersonalService,
+    plugin_id: &str,
+    display_name: &str,
+) -> PersonalResult {
+    let (connection, capabilities) = match resolve_plugin(service, plugin_id).await {
+        Ok(resolved) => resolved,
+
+        Err(error) => return error,
+    };
+
+    let accounts = service.accounts();
+
+    let account = match accounts.create(plugin_id, display_name, capabilities).await {
+        Ok(account) => account,
+
+        Err(error) => return account_error(error),
+    };
+
+    let account = match accounts
+        .update_status(plugin_id, account.id, AccountStatus::Connecting)
+        .await
+    {
+        Ok(account) => account,
+
+        Err(error) => return account_error(error),
+    };
+
+    tracing::info!(
+        account_id = %account.id,
+        plugin_id = %plugin_id,
+        "Connecting external account"
+    );
+
+    let command = Command::ConnectAccount(ConnectAccountRequest {
+        account_id: account.id.to_string(),
+        display_name: account.display_name.clone(),
+    });
+
+    let response = connection.send_command(command).await;
+
+    let outcome = match response {
+        Ok(Response::ConnectAccount(response)) if response.account_id == account.id.to_string() => {
+            if response.accepted {
+                AccountConnectOutcome::Accepted
+            } else {
+                AccountConnectOutcome::Rejected
+            }
+        }
+
+        Ok(_) => {
+            tracing::warn!(
+                account_id = %account.id,
+                plugin_id = %plugin_id,
+                "Invalid account connection response"
+            );
+
+            AccountConnectOutcome::Unknown
+        }
+
+        Err(_) => {
+            tracing::warn!(
+                account_id = %account.id,
+                plugin_id = %plugin_id,
+                "Account connection outcome unknown"
+            );
+
+            AccountConnectOutcome::Unknown
+        }
+    };
+
+    if outcome == AccountConnectOutcome::Rejected {
+        if let Err(error) = accounts
+            .update_status(plugin_id, account.id, AccountStatus::Error)
+            .await
+        {
+            return account_error(error);
+        }
+    }
+
+    let account = match accounts.get(account.id).await {
+        Ok(account) => account,
+
+        Err(error) => return account_error(error),
+    };
+
+    tracing::info!(
+        account_id = %account.id,
+        plugin_id = %plugin_id,
+        outcome = ?outcome,
+        "Account connection request completed"
+    );
+
+    PersonalResult::AccountAdded { account, outcome }
+}

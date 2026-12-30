@@ -34,12 +34,16 @@ pub async fn dispatch(
             let accounts = service.accounts().list().await;
             PersonalResult::Accounts { accounts }
         }
+
         PersonalOperation::SubscribeEvents => {
             subscription.subscribe(service.events());
 
             PersonalResult::Subscribed
         }
-
+        PersonalOperation::AddAccount {
+            plugin_id,
+            display_name,
+        } => accounts::add_account(service, &plugin_id, &display_name).await,
         PersonalOperation::UnsubscribeEvents => {
             subscription.unsubscribe();
 

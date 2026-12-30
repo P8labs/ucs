@@ -47,6 +47,14 @@ impl PersonalRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountConnectOutcome {
+    Accepted,
+    Rejected,
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum PersonalOperation {
@@ -106,12 +114,13 @@ pub enum PersonalResult {
         plugins: Vec<PluginSummary>,
     },
 
-    Accounts {
-        accounts: Vec<Account>,
-    },
-
     AccountAdded {
         account: Account,
+        outcome: AccountConnectOutcome,
+    },
+
+    Accounts {
+        accounts: Vec<Account>,
     },
 
     AccountOperationAccepted {

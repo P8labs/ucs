@@ -245,6 +245,11 @@ async fn owner_can_reach_every_personal_operation() {
     let mut subscription = PersonalSubscription::new();
 
     for operation in all_operations() {
+        let expected_error = match &operation {
+            PersonalOperation::AddAccount { .. } => PersonalErrorCode::PluginUnavailable,
+            _ => PersonalErrorCode::UnsupportedOperation,
+        };
+
         let request = request(operation);
         let request_id = request.request_id;
 
@@ -260,14 +265,14 @@ async fn owner_can_reach_every_personal_operation() {
         assert_eq!(response.request_id, request_id,);
 
         match response.result {
+            PersonalResult::Error { code, .. } => {
+                assert_eq!(code, expected_error);
+            }
             PersonalResult::Accounts { accounts } => {
                 assert!(accounts.is_empty());
             }
             PersonalResult::Plugins { plugins } => {
                 assert!(plugins.is_empty());
-            }
-            PersonalResult::Error { code, .. } => {
-                assert_eq!(code, PersonalErrorCode::UnsupportedOperation,);
             }
 
             PersonalResult::Subscribed => {
@@ -658,4 +663,222 @@ async fn unauthorized_unsubscribe_does_not_mutate_state() {
     ));
 
     assert!(subscription.is_subscribed());
+}
+
+#[tokio::test]
+async fn add_account_requires_plugin_runtime() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::AddAccount {
+            plugin_id: "org.ucs.echo".to_owned(),
+            display_name: "Personal".to_owned(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::PluginUnavailable,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().list().await.is_empty());
+}
+
+#[tokio::test]
+async fn add_account_rejects_invalid_plugin_id() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::AddAccount {
+            plugin_id: "../echo".to_owned(),
+            display_name: "Personal".to_owned(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::InvalidArgument,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().list().await.is_empty());
+}
+
+#[tokio::test]
+async fn add_account_rejects_invalid_display_name() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::AddAccount {
+            plugin_id: "org.ucs.echo".to_owned(),
+            display_name: " \n ".to_owned(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::InvalidArgument,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().list().await.is_empty());
+}
+
+#[tokio::test]
+async fn native_client_cannot_create_account() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Native,
+        request(PersonalOperation::AddAccount {
+            plugin_id: "org.ucs.echo".to_owned(),
+            display_name: "Personal".to_owned(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::Unauthorized,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().list().await.is_empty());
+}
+
+#[tokio::test]
+async fn unauthorized_add_account_is_not_validated() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Native,
+        request(PersonalOperation::AddAccount {
+            plugin_id: String::new(),
+            display_name: String::new(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::Unauthorized,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().list().await.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "Requires packaged Echo plugin and Linux sandbox"]
+async fn owner_can_add_live_echo_account() {
+    use std::{path::PathBuf, sync::Arc};
+
+    use tokio::sync::RwLock;
+
+    use crate::plugins::{PluginConfig, PluginManager};
+
+    use ucs_protocol::personal::AccountConnectOutcome;
+
+    let package_directory =
+        PathBuf::from(std::env::var("UCS_ECHO_PLUGIN").expect("UCS_ECHO_PLUGIN must be set"));
+
+    let data_directory = tempfile::tempdir().unwrap();
+
+    let config = PluginConfig {
+        package_directory,
+        data_directory: data_directory.path().to_path_buf(),
+    };
+
+    let mut manager = PluginManager::new(config).unwrap();
+
+    manager.start_all().await.unwrap();
+
+    let manager = Arc::new(RwLock::new(manager));
+
+    let service = PersonalService::with_plugins(Arc::clone(&manager));
+
+    let access = personal_access();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::AddAccount {
+            plugin_id: "org.ucs.echo".to_owned(),
+            display_name: "Integration Test".to_owned(),
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    let registered_accounts = service.accounts().list().await;
+
+    // Clean up before asserting the operation result.
+    manager.write().await.shutdown().await.unwrap();
+
+    match response.result {
+        PersonalResult::AccountAdded { account, outcome } => {
+            assert_eq!(outcome, AccountConnectOutcome::Accepted,);
+
+            assert_eq!(account.plugin_id, "org.ucs.echo",);
+
+            assert_eq!(account.display_name, "Integration Test",);
+
+            assert!(!account.id.is_nil());
+
+            assert_eq!(account.status, ucs_models::AccountStatus::Connecting,);
+
+            assert_eq!(registered_accounts.len(), 1);
+
+            assert_eq!(registered_accounts[0].id, account.id,);
+        }
+
+        other => {
+            panic!("Unexpected response: {other:?}");
+        }
+    }
 }
