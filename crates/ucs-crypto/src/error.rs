@@ -3,6 +3,15 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
+    #[error("Identity already exists")]
+    IdentityAlreadyExists,
+
+    #[error("Unable to allocate temporary identity file")]
+    TemporaryFileUnavailable,
+
+    #[error("Unable to generate secure randomness")]
+    RandomnessUnavailable,
+
     #[error("Unsafe identity directory")]
     UnsafeIdentityDirectory,
 

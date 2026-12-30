@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -11,6 +11,9 @@ use crate::{CryptoError, CryptoResult, Identity, identity::PRIVATE_KEY_SIZE};
 
 #[cfg(target_os = "linux")]
 mod secure;
+
+#[cfg(target_os = "linux")]
+mod atomic;
 
 #[derive(Debug, Clone)]
 pub struct IdentityStore {
@@ -84,10 +87,7 @@ impl IdentityStore {
 
         let bytes = Zeroizing::new(identity.private_key_bytes());
 
-        let mut file = secure::create_identity(&directory, &filename)?;
-
-        file.write_all(&bytes[..])?;
-        file.sync_all()?;
+        atomic::write_identity(&directory, &filename, &bytes[..])?;
 
         Ok(identity)
     }
@@ -107,7 +107,13 @@ impl IdentityStore {
             Ok(identity) => Ok(identity),
 
             Err(CryptoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                self.create(address)
+                match self.create(address) {
+                    Ok(identity) => Ok(identity),
+
+                    Err(CryptoError::IdentityAlreadyExists) => self.load(address),
+
+                    Err(error) => Err(error),
+                }
             }
 
             Err(error) => Err(error),
