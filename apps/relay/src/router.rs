@@ -13,12 +13,13 @@ pub fn route(state: &mut RelayState, address: &str, packet: ClientPacket) {
         }
 
         ClientPacket::Personal { request } => {
-            let _response = PersonalResponse::error(
+            let response = PersonalResponse::error(
                 request.request_id,
                 PersonalErrorCode::PersonalModeRequired,
                 "Personal relay operations are not enabled",
             );
 
+            state.send(address, RelayPacket::PersonalResponse { response });
             // Send RelayPacket::PersonalResponse { response }
             // using the existing client response channel.
         }

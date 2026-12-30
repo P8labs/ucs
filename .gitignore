@@ -1,2 +1,8 @@
 target/
 dist
+
+# Local UCS development certificates
+/.ucs-dev/
+
+# Private cryptographic material
+*.key

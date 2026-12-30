@@ -1,27 +1,44 @@
+mod config;
 mod connection;
 #[cfg(target_os = "linux")]
 mod plugins;
 mod router;
+mod security;
 mod server;
 mod state;
+
+use std::sync::Arc;
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use plugins::{PluginConfig, PluginManager};
 
-const DEFAULT_BIND: &str = "127.0.0.1:7443";
+use crate::config::RelayConfig;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
-    let bind = std::env::var("UCS_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_owned());
+    let config = RelayConfig::from_env()?;
 
     #[cfg(target_os = "linux")]
-    let mut plugin_manager = match PluginConfig::from_env()? {
-        Some(config) => Some(PluginManager::new(config)?),
+    let mut plugin_manager = {
+        use ucs_protocol::RelayMode;
 
-        None => None,
+        let plugin_config = PluginConfig::from_env()?;
+
+        match (config.access.mode(), plugin_config) {
+            (RelayMode::Personal, Some(config)) => Some(PluginManager::new(config)?),
+            (RelayMode::Public, Some(_)) => {
+                anyhow::bail!("Plugins require UCS_MODE=personal");
+            }
+            (_, None) => None,
+        }
     };
+
+    #[cfg(not(target_os = "linux"))]
+    if config.access.mode() == RelayMode::Personal {
+        anyhow::bail!("Personal mode currently requires Linux");
+    }
 
     #[cfg(target_os = "linux")]
     let plugin_event_task = plugin_manager.as_ref().map(|manager| {
@@ -59,7 +76,7 @@ async fn main() -> Result<()> {
     }
 
     let server_result: anyhow::Result<()> = tokio::select! {
-        result = server::run(&bind) => {
+        result = server::run(config) => {
             result
         }
 

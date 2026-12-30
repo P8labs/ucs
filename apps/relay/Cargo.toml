@@ -20,3 +20,6 @@ ucs-models.workspace = true
 ucs-plugin-protocol.workspace = true
 directories.workspace = true
 tempfile.workspace = true
+
+hex.workspace = true
+ed25519-dalek.workspace = true

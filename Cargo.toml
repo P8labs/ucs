@@ -48,7 +48,19 @@ subtle = "2.6"
 # Testing
 tempfile = "3"
 
+rustls = { version = "0.23", default-features = false, features = [
+    "aws_lc_rs",
+    "std",
+    "prefer-post-quantum",
+] }
 
+tokio-rustls = { version = "0.26", default-features = false, features = [
+    "aws_lc_rs",
+] }
+
+rustls-pemfile = "2"
+
+ucs-transport = { path = "crates/ucs-transport" }
 ucs-protocol = { path = "crates/ucs-protocol" }
 ucs-runtime = { path = "crates/ucs-runtime" }
 ucs-crypto = { path = "crates/ucs-crypto" }

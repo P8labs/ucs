@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     router,
+    security::AccessControl,
     state::{Client, SharedState},
 };
 
@@ -17,7 +18,11 @@ const CHANNEL_CAPACITY: usize = 64;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn handle(stream: TcpStream, state: SharedState) -> Result<()> {
+pub async fn handle(
+    stream: TcpStream,
+    state: SharedState,
+    access: Arc<AccessControl>,
+) -> Result<()> {
     stream.set_nodelay(true)?;
 
     let mut framed = Framed::new(stream, RelayCodec::new());
@@ -86,7 +91,7 @@ pub async fn handle(stream: TcpStream, state: SharedState) -> Result<()> {
 
     info!(%address, "Client connected");
 
-    let result = run_connection(framed, &address, state.clone(), rx).await;
+    let result = run_connection(framed, &address, state.clone(), rx, access).await;
 
     // Always clean up, including after I/O errors.
     state.lock().await.remove_client(&address, connection_id);
@@ -101,12 +106,13 @@ async fn run_connection(
     address: &str,
     state: SharedState,
     mut rx: mpsc::Receiver<RelayPacket>,
+    access: Arc<AccessControl>,
 ) -> Result<()> {
     timeout(
         WRITE_TIMEOUT,
         framed.send(Packet::new(RelayPacket::Welcome {
             address: address.to_owned(),
-            mode: ucs_protocol::RelayMode::Public,
+            mode: access.mode(),
         })),
     )
     .await??;
