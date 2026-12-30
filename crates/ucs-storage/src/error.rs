@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error("Database integrity check failed")]
+    IntegrityCheckFailed,
+
     #[error("Invalid UCS identity address")]
     InvalidAddress,
 

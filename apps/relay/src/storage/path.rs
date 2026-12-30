@@ -159,3 +159,124 @@ fn initialize_database_file(_path: &Path) -> Result<()> {
 fn validate_optional_file(_path: &Path) -> Result<()> {
     anyhow::bail!("Secure relay storage requires Linux")
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn private_directory_is_created() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("relay");
+
+        initialize_directory(&path).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+
+        assert_eq!(mode & 0o7777, 0o700);
+    }
+
+    #[test]
+    fn unsafe_directory_permissions_are_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("relay");
+
+        fs::create_dir(&path).unwrap();
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(initialize_directory(&path).is_err());
+    }
+
+    #[test]
+    fn symbolic_link_directory_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let target = temporary.path().join("target");
+        let link = temporary.path().join("relay");
+
+        initialize_directory(&target).unwrap();
+
+        symlink(&target, &link).unwrap();
+
+        assert!(initialize_directory(&link).is_err());
+    }
+
+    #[test]
+    fn database_file_has_private_permissions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("ucs.db");
+
+        initialize_database_file(&path).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+
+        assert_eq!(mode & 0o7777, 0o600);
+    }
+
+    #[test]
+    fn unsafe_database_permissions_are_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("ucs.db");
+
+        initialize_database_file(&path).unwrap();
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(initialize_database_file(&path).is_err());
+    }
+
+    #[test]
+    fn symbolic_link_database_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let target = temporary.path().join("target.db");
+        let link = temporary.path().join("ucs.db");
+
+        initialize_database_file(&target).unwrap();
+
+        symlink(&target, &link).unwrap();
+
+        assert!(initialize_database_file(&link).is_err());
+    }
+
+    #[test]
+    fn hard_link_database_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let original = temporary.path().join("ucs.db");
+        let linked = temporary.path().join("linked.db");
+
+        initialize_database_file(&original).unwrap();
+
+        fs::hard_link(&original, &linked).unwrap();
+
+        assert!(validate_file(&original).is_err());
+        assert!(validate_file(&linked).is_err());
+    }
+
+    #[test]
+    fn symbolic_link_sidecar_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let target = temporary.path().join("target");
+        let sidecar = temporary.path().join("ucs.db-wal");
+
+        initialize_database_file(&target).unwrap();
+
+        symlink(&target, &sidecar).unwrap();
+
+        assert!(validate_optional_file(&sidecar).is_err());
+    }
+
+    #[test]
+    fn missing_sidecar_is_allowed() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let path = temporary.path().join("ucs.db-wal");
+
+        assert!(validate_optional_file(&path).is_ok());
+    }
+}

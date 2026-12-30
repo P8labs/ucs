@@ -78,6 +78,18 @@ impl Database {
         Ok(())
     }
 
+    pub async fn integrity_check(&self) -> StorageResult<()> {
+        let results: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(&self.pool)
+            .await?;
+
+        if results.len() != 1 || results[0] != "ok" {
+            return Err(StorageError::IntegrityCheckFailed);
+        }
+
+        Ok(())
+    }
+
     pub async fn close(&self) {
         self.pool.close().await;
     }

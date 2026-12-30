@@ -17,7 +17,10 @@ impl RelayStorage {
             .await
             .context("Unable to open relay database")?;
 
-        database.health_check().await?;
+        database
+            .integrity_check()
+            .await
+            .context("Relay database integrity check failed")?;
 
         let identities = IdentityRegistry::new(database.clone());
 
