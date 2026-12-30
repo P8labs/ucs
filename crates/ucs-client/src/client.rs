@@ -64,7 +64,7 @@ impl Client {
             .ok_or(ClientError::Disconnected)??;
 
         match response.body {
-            RelayPacket::Welcome { address } => Ok(Self { address, transport }),
+            RelayPacket::Welcome { address, .. } => Ok(Self { address, transport }),
 
             RelayPacket::Error { code, message } => Err(ClientError::Relay { code, message }),
 

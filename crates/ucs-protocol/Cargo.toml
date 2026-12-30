@@ -10,3 +10,4 @@ bytes.workspace = true
 tokio-util.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+ucs-models.workspace = true

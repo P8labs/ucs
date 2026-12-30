@@ -106,6 +106,7 @@ async fn run_connection(
         WRITE_TIMEOUT,
         framed.send(Packet::new(RelayPacket::Welcome {
             address: address.to_owned(),
+            mode: ucs_protocol::RelayMode::Public,
         })),
     )
     .await??;

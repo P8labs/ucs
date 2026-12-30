@@ -1,4 +1,7 @@
-use ucs_protocol::{ClientPacket, RelayPacket};
+use ucs_protocol::{
+    ClientPacket, RelayPacket,
+    personal::{PersonalErrorCode, PersonalResponse},
+};
 use uuid::Uuid;
 
 use crate::state::{ConnectionRequest, RelayState, Session};
@@ -7,6 +10,17 @@ pub fn route(state: &mut RelayState, address: &str, packet: ClientPacket) {
     match packet {
         ClientPacket::Hello { .. } => {
             state.error(address, 400, "Already connected");
+        }
+
+        ClientPacket::Personal { request } => {
+            let _response = PersonalResponse::error(
+                request.request_id,
+                PersonalErrorCode::PersonalModeRequired,
+                "Personal relay operations are not enabled",
+            );
+
+            // Send RelayPacket::PersonalResponse { response }
+            // using the existing client response channel.
         }
 
         ClientPacket::Connect { address: target } => {

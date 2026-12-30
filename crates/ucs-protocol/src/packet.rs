@@ -1,7 +1,12 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u8 = 1;
+use crate::{
+    RelayMode,
+    personal::{PersonalEvent, PersonalRequest, PersonalResponse},
+};
+
+pub const PROTOCOL_VERSION: u8 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Packet<T> {
@@ -33,12 +38,15 @@ pub enum ClientPacket {
     Disconnect { session_id: Uuid },
 
     Ping { nonce: u64 },
+
+    Personal { request: PersonalRequest },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RelayPacket {
     Welcome {
         address: String,
+        mode: RelayMode,
     },
 
     IncomingRequest {
@@ -67,6 +75,14 @@ pub enum RelayPacket {
 
     Pong {
         nonce: u64,
+    },
+
+    PersonalResponse {
+        response: PersonalResponse,
+    },
+
+    PersonalEvent {
+        event: PersonalEvent,
     },
 
     Error {

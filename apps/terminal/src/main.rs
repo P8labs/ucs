@@ -229,7 +229,13 @@ fn handle_packet(packet: RelayPacket, app: &mut App) {
 
             app.add_request(request_id, from);
         }
+        RelayPacket::PersonalResponse { .. } => {
+            println!("Personal response received");
+        }
 
+        RelayPacket::PersonalEvent { .. } => {
+            println!("Personal event received");
+        }
         RelayPacket::SessionCreated {
             session_id,
             peer,
