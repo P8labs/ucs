@@ -2,7 +2,9 @@ mod cipher;
 mod context;
 mod error;
 mod key;
-
+pub mod key_protection;
+#[cfg(target_os = "linux")]
+pub mod key_store;
 #[cfg(test)]
 mod tests;
 
