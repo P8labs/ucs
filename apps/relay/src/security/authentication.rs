@@ -11,6 +11,7 @@ use tokio_util::codec::Framed;
 use ucs_crypto::auth::{generate_challenge, verify_challenge};
 
 use ucs_protocol::{ClientPacket, Packet, RelayCodec, RelayPacket};
+use ucs_transport::tls::server_channel_binding;
 
 use super::AccessControl;
 
@@ -78,7 +79,17 @@ async fn perform_authentication(
         }
     };
 
-    if verify_challenge(&address, &public_key, &challenge, &signature).is_err() {
+    let channel_binding = server_channel_binding(transport.get_ref())?;
+
+    if verify_challenge(
+        &address,
+        &public_key,
+        &challenge,
+        &channel_binding,
+        &signature,
+    )
+    .is_err()
+    {
         reject(transport, 401, "Authentication failed").await?;
 
         bail!("Signature verification failed");

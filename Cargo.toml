@@ -59,6 +59,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 ] }
 
 rustls-pemfile = "2"
+rcgen = "0.13"
 
 ucs-transport = { path = "crates/ucs-transport" }
 ucs-protocol = { path = "crates/ucs-protocol" }

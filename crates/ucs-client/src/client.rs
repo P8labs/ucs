@@ -16,7 +16,7 @@ use tokio_util::codec::Framed;
 use ucs_crypto::{Identity, auth::sign_challenge};
 use ucs_protocol::{ClientCodec, ClientPacket, Packet, RelayPacket};
 
-use ucs_transport::tls::{client_connector, connect_tls};
+use ucs_transport::tls::{client_channel_binding, client_connector, connect_tls};
 use uuid::Uuid;
 
 use crate::{
@@ -57,6 +57,7 @@ impl Client {
             .map_err(|_| ClientError::Timeout)??;
 
         let stream = connect_tls(&connector, &config.server_name, stream).await?;
+        let channel_binding = client_channel_binding(&stream)?;
 
         let mut transport = Framed::new(stream, ClientCodec::new());
 
@@ -87,8 +88,7 @@ impl Client {
             }
         };
 
-        let signature = sign_challenge(identity, &address, &challenge);
-
+        let signature = sign_challenge(identity, &address, &challenge, &channel_binding);
         timeout(
             WRITE_TIMEOUT,
             transport.send(Packet::new(ClientPacket::Authenticate {

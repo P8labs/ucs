@@ -6,7 +6,7 @@ use crate::{
     personal::{PersonalEvent, PersonalRequest, PersonalResponse},
 };
 
-pub const PROTOCOL_VERSION: u8 = 3;
+pub const PROTOCOL_VERSION: u8 = 4;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Packet<T> {
