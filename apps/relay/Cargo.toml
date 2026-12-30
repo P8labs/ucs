@@ -26,7 +26,8 @@ ed25519-dalek.workspace = true
 
 ucs-transport.workspace = true
 tokio-rustls.workspace = true
-
+rpassword.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true

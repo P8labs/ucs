@@ -9,6 +9,30 @@ use directories::ProjectDirs;
 
 const DATABASE_FILENAME: &str = "ucs.db";
 
+pub fn data_path() -> Result<PathBuf> {
+    let directory = match env::var_os("UCS_RELAY_DATA_DIR") {
+        Some(value) => {
+            ensure!(!value.is_empty(), "UCS_RELAY_DATA_DIR cannot be empty");
+
+            PathBuf::from(value)
+        }
+
+        None => {
+            let directories = ProjectDirs::from("in", "P8labs", "ucs")
+                .context("Unable to determine relay data directory")?;
+
+            directories.data_local_dir().join("relay")
+        }
+    };
+
+    ensure!(
+        directory.is_absolute(),
+        "Relay data directory must be absolute"
+    );
+
+    Ok(directory)
+}
+
 pub(super) fn database_path() -> Result<PathBuf> {
     let directory = match env::var_os("UCS_RELAY_DATA_DIR") {
         Some(value) => {

@@ -27,7 +27,18 @@ use crate::{config::RelayConfig, personal::PersonalService, storage::RelayStorag
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--init-storage") {
+        // Use the existing storage path resolution
+        // and secure directory initialization functions.
 
+        use crate::storage::path;
+
+        let directory = path::data_path()?;
+        storage::unlock::initialize(&directory).await?;
+
+        return Ok(());
+    }
     let config = RelayConfig::from_env()?;
 
     #[cfg(not(target_os = "linux"))]
@@ -35,7 +46,7 @@ async fn main() -> Result<()> {
         anyhow::bail!("Personal mode currently requires Linux");
     }
 
-    let storage = RelayStorage::open().await?;
+    let storage = RelayStorage::open(config.access.mode()).await?;
     let identities = storage.identities().clone();
 
     #[cfg(target_os = "linux")]
