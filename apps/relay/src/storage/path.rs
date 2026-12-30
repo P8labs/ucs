@@ -1,0 +1,161 @@
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, ensure};
+
+use directories::ProjectDirs;
+
+const DATABASE_FILENAME: &str = "ucs.db";
+
+pub(super) fn database_path() -> Result<PathBuf> {
+    let directory = match env::var_os("UCS_RELAY_DATA_DIR") {
+        Some(value) => {
+            ensure!(!value.is_empty(), "UCS_RELAY_DATA_DIR cannot be empty");
+
+            PathBuf::from(value)
+        }
+
+        None => {
+            let directories = ProjectDirs::from("in", "P8labs", "ucs")
+                .context("Unable to determine relay data directory")?;
+
+            directories.data_local_dir().join("relay")
+        }
+    };
+
+    ensure!(
+        directory.is_absolute(),
+        "Relay data directory must be absolute"
+    );
+
+    initialize_directory(&directory)?;
+
+    let path = directory.join(DATABASE_FILENAME);
+
+    initialize_database_file(&path)?;
+
+    for filename in ["ucs.db-wal", "ucs.db-shm", "ucs.db-journal"] {
+        validate_optional_file(&directory.join(filename))?;
+    }
+
+    Ok(path)
+}
+
+#[cfg(target_os = "linux")]
+fn initialize_directory(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    match fs::DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => {}
+
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+
+        Err(error) => return Err(error.into()),
+    }
+
+    let metadata = fs::symlink_metadata(directory)?;
+
+    ensure!(
+        metadata.file_type().is_dir(),
+        "Relay data path is not a directory"
+    );
+
+    ensure!(
+        metadata.uid() == rustix::process::geteuid().as_raw(),
+        "Invalid relay data directory ownership"
+    );
+
+    ensure!(
+        metadata.mode() & 0o7777 == 0o700,
+        "Relay data directory must have mode 0700"
+    );
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn initialize_database_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(file) => {
+            file.sync_all()?;
+
+            if let Some(parent) = path.parent() {
+                fs::File::open(parent)?.sync_all()?;
+            }
+        }
+
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+
+        Err(error) => return Err(error.into()),
+    }
+
+    validate_file(path)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+
+    ensure!(
+        metadata.file_type().is_file(),
+        "Relay storage path is not a regular file"
+    );
+
+    ensure!(
+        metadata.uid() == rustix::process::geteuid().as_raw(),
+        "Invalid relay storage file ownership"
+    );
+
+    ensure!(
+        metadata.mode() & 0o7777 == 0o600,
+        "Relay storage file must have mode 0600"
+    );
+
+    ensure!(
+        metadata.nlink() == 1,
+        "Relay storage file has unexpected hard links"
+    );
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn validate_optional_file(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => validate_file(path),
+
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn initialize_directory(_directory: &Path) -> Result<()> {
+    anyhow::bail!("Secure relay storage requires Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn initialize_database_file(_path: &Path) -> Result<()> {
+    anyhow::bail!("Secure relay storage requires Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn validate_optional_file(_path: &Path) -> Result<()> {
+    anyhow::bail!("Secure relay storage requires Linux")
+}

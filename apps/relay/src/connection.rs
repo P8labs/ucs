@@ -7,11 +7,12 @@ use tokio_rustls::server::TlsStream;
 use tokio_util::codec::Framed;
 use tracing::info;
 use ucs_protocol::{Packet, RelayCodec, RelayPacket};
+use ucs_storage::IdentityRegistry;
 use uuid::Uuid;
 
 use crate::{
     router,
-    security::{AccessControl, authentication::authenticate},
+    security::{AccessControl, authentication::authenticate, enforce_identity},
     state::{Client, SharedState},
 };
 
@@ -24,13 +25,30 @@ pub async fn handle(
     stream: TlsStream<TcpStream>,
     state: SharedState,
     access: Arc<AccessControl>,
+    identities: IdentityRegistry,
 ) -> Result<()> {
-    let mut framed = Framed::new(stream, RelayCodec::new());
+    let mut transport = Framed::new(stream, RelayCodec::new());
 
-    let identity = authenticate(&mut framed, &access).await?;
+    let authenticated = authenticate(&mut transport, &access).await?;
 
-    let address = identity.address;
-    let public_key = identity.public_key;
+    if let Err(rejection) = enforce_identity(
+        &identities,
+        &authenticated.address,
+        &authenticated.public_key,
+    )
+    .await
+    {
+        let packet = RelayPacket::Error {
+            code: rejection.code(),
+            message: rejection.message().to_owned(),
+        };
+
+        let _ = transport.send(Packet::new(packet)).await;
+
+        anyhow::bail!("{}", rejection.message());
+    }
+    let address = authenticated.address;
+    let public_key = authenticated.public_key;
 
     let connection_id = Uuid::new_v4();
 
@@ -58,7 +76,7 @@ pub async fn handle(
     if !registered {
         timeout(
             WRITE_TIMEOUT,
-            framed.send(Packet::new(RelayPacket::Error {
+            transport.send(Packet::new(RelayPacket::Error {
                 code: 409,
                 message: "Address already connected".into(),
             })),
@@ -76,7 +94,7 @@ pub async fn handle(
         "Client authenticated"
     );
 
-    let result = run_connection(framed, &address, state.clone(), rx, access).await;
+    let result = run_connection(transport, &address, state.clone(), rx, access).await;
 
     state.lock().await.remove_client(&address, connection_id);
 

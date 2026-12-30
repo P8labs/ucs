@@ -2334,6 +2334,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hex",
+ "rustix",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -2345,6 +2346,7 @@ dependencies = [
  "ucs-plugin-protocol",
  "ucs-protocol",
  "ucs-runtime",
+ "ucs-storage",
  "ucs-transport",
  "uuid",
 ]

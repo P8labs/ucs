@@ -1,22 +1,27 @@
 mod config;
 mod connection;
-#[cfg(target_os = "linux")]
-mod plugins;
+
 mod router;
 mod security;
 mod server;
 mod state;
+mod storage;
 
-use anyhow::Result;
+#[cfg(target_os = "linux")]
+mod plugins;
 #[cfg(target_os = "linux")]
 use plugins::{PluginConfig, PluginManager};
 
-use crate::config::RelayConfig;
+use crate::{config::RelayConfig, storage::RelayStorage};
+use anyhow::Result;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
     let config = RelayConfig::from_env()?;
+
+    let storage = RelayStorage::open().await?;
+    let identities = storage.identities().clone();
 
     #[cfg(target_os = "linux")]
     let mut plugin_manager = {
@@ -74,7 +79,7 @@ async fn main() -> Result<()> {
     }
 
     let server_result: anyhow::Result<()> = tokio::select! {
-        result = server::run(config) => {
+        result = server::run(config, identities) => {
             result
         }
 
@@ -106,11 +111,11 @@ async fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     plugin_shutdown_result?;
 
+    storage.close().await;
+
     server_result?;
 
     tracing::info!("UCS relay stopped");
 
     Ok(())
-
-    // server::run(&bind).await
 }
