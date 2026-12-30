@@ -14,15 +14,15 @@ use {
     ucs_plugin_protocol::v1::{
         ConnectAccountRequest, host_command::Command, plugin_response::Response,
     },
-    ucs_protocol::personal::{AccountConnectOutcome, PluginState},
+    ucs_protocol::personal::{AccountOperationOutcome, PluginState},
     ucs_runtime::connection::PluginConnectionService,
 };
 
 #[cfg(target_os = "linux")]
-async fn resolve_plugin(
+pub(super) async fn resolve_plugin(
     service: &PersonalService,
     plugin_id: &str,
-) -> Result<(PluginConnectionService, Vec<Capability>), PersonalResult> {
+) -> Result<(PluginConnectionService, Vec<Capability>), Box<PersonalResult>> {
     let manager = service.plugins().ok_or_else(|| {
         operation_error(
             PersonalErrorCode::PluginUnavailable,
@@ -63,7 +63,7 @@ pub async fn add_account(
     display_name: &str,
 ) -> PersonalResult {
     if validate_plugin_id(plugin_id).is_err() {
-        return operation_error(
+        return *operation_error(
             PersonalErrorCode::InvalidArgument,
             "Invalid plugin identifier",
         );
@@ -73,7 +73,7 @@ pub async fn add_account(
         Ok(name) => name,
 
         Err(_) => {
-            return operation_error(
+            return *operation_error(
                 PersonalErrorCode::InvalidArgument,
                 "Invalid account display name",
             );
@@ -105,7 +105,7 @@ async fn connect_account(
     let (connection, capabilities) = match resolve_plugin(service, plugin_id).await {
         Ok(resolved) => resolved,
 
-        Err(error) => return error,
+        Err(error) => return *error,
     };
 
     let accounts = service.accounts();
@@ -113,6 +113,11 @@ async fn connect_account(
     let account = match accounts.create(plugin_id, display_name, capabilities).await {
         Ok(account) => account,
 
+        Err(error) => return account_error(error),
+    };
+
+    let _operation_guard = match accounts.begin_operation(account.id).await {
+        Ok(guard) => guard,
         Err(error) => return account_error(error),
     };
 
@@ -141,9 +146,9 @@ async fn connect_account(
     let outcome = match response {
         Ok(Response::ConnectAccount(response)) if response.account_id == account.id.to_string() => {
             if response.accepted {
-                AccountConnectOutcome::Accepted
+                AccountOperationOutcome::Accepted
             } else {
-                AccountConnectOutcome::Rejected
+                AccountOperationOutcome::Rejected
             }
         }
 
@@ -154,7 +159,7 @@ async fn connect_account(
                 "Invalid account connection response"
             );
 
-            AccountConnectOutcome::Unknown
+            AccountOperationOutcome::Unknown
         }
 
         Err(_) => {
@@ -164,17 +169,16 @@ async fn connect_account(
                 "Account connection outcome unknown"
             );
 
-            AccountConnectOutcome::Unknown
+            AccountOperationOutcome::Unknown
         }
     };
 
-    if outcome == AccountConnectOutcome::Rejected {
-        if let Err(error) = accounts
+    if outcome == AccountOperationOutcome::Rejected
+        && let Err(error) = accounts
             .update_status(plugin_id, account.id, AccountStatus::Error)
             .await
-        {
-            return account_error(error);
-        }
+    {
+        return account_error(error);
     }
 
     let account = match accounts.get(account.id).await {

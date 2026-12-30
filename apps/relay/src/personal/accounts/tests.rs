@@ -281,3 +281,87 @@ async fn concurrent_creation_respects_capacity() {
     assert_eq!(rejected, 16);
     assert_eq!(manager.count().await, 64);
 }
+
+#[tokio::test]
+async fn prevents_concurrent_account_operations() {
+    let manager = AccountManager::new();
+
+    let account = manager.create(ECHO, "Personal", vec![]).await.unwrap();
+
+    let guard = manager.begin_operation(account.id).await.unwrap();
+
+    assert!(matches!(
+        manager.begin_operation(account.id).await,
+        Err(AccountError::Busy)
+    ));
+
+    drop(guard);
+
+    assert!(manager.begin_operation(account.id).await.is_ok());
+}
+
+#[tokio::test]
+async fn different_accounts_can_operate_independently() {
+    let manager = AccountManager::new();
+
+    let first = manager.create(ECHO, "First", vec![]).await.unwrap();
+
+    let second = manager.create(ECHO, "Second", vec![]).await.unwrap();
+
+    let _first_guard = manager.begin_operation(first.id).await.unwrap();
+
+    let _second_guard = manager.begin_operation(second.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn operation_guards_are_shared_between_clones() {
+    let manager = AccountManager::new();
+    let cloned = manager.clone();
+
+    let account = manager.create(ECHO, "Personal", vec![]).await.unwrap();
+
+    let _guard = manager.begin_operation(account.id).await.unwrap();
+
+    assert!(matches!(
+        cloned.begin_operation(account.id).await,
+        Err(AccountError::Busy)
+    ));
+}
+
+#[tokio::test]
+async fn cannot_acquire_guard_for_unknown_account() {
+    let manager = AccountManager::new();
+
+    assert!(matches!(
+        manager.begin_operation(Uuid::new_v4()).await,
+        Err(AccountError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn cancelled_operation_releases_local_guard() {
+    let manager = AccountManager::new();
+
+    let account = manager.create(ECHO, "Personal", vec![]).await.unwrap();
+
+    let cloned = manager.clone();
+    let account_id = account.id;
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
+    let task = tokio::spawn(async move {
+        let _guard = cloned.begin_operation(account_id).await.unwrap();
+
+        ready_tx.send(()).unwrap();
+
+        std::future::pending::<()>().await;
+    });
+
+    ready_rx.await.unwrap();
+
+    task.abort();
+
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    assert!(manager.begin_operation(account_id).await.is_ok());
+}

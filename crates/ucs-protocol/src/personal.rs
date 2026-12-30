@@ -49,7 +49,7 @@ impl PersonalRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AccountConnectOutcome {
+pub enum AccountOperationOutcome {
     Accepted,
     Rejected,
     Unknown,
@@ -116,15 +116,16 @@ pub enum PersonalResult {
 
     AccountAdded {
         account: Account,
-        outcome: AccountConnectOutcome,
+        outcome: AccountOperationOutcome,
     },
 
     Accounts {
         accounts: Vec<Account>,
     },
 
-    AccountOperationAccepted {
-        account_id: Uuid,
+    AccountOperationCompleted {
+        account: Account,
+        outcome: AccountOperationOutcome,
     },
 
     AccountRemoved {
@@ -179,6 +180,7 @@ pub enum PersonalErrorCode {
     RateLimited,
     ResourceExhausted,
     Internal,
+    AccountBusy,
 }
 
 impl PersonalResponse {

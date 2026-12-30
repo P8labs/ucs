@@ -40,6 +40,24 @@ pub async fn dispatch(
 
             PersonalResult::Subscribed
         }
+        PersonalOperation::RestoreAccount { account_id } => {
+            accounts::execute_lifecycle(service, account_id, accounts::LifecycleOperation::Restore)
+                .await
+        }
+
+        PersonalOperation::DisconnectAccount { account_id } => {
+            accounts::execute_lifecycle(
+                service,
+                account_id,
+                accounts::LifecycleOperation::Disconnect,
+            )
+            .await
+        }
+
+        PersonalOperation::RemoveAccount { account_id } => {
+            accounts::execute_lifecycle(service, account_id, accounts::LifecycleOperation::Remove)
+                .await
+        }
         PersonalOperation::AddAccount {
             plugin_id,
             display_name,

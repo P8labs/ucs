@@ -247,6 +247,19 @@ async fn owner_can_reach_every_personal_operation() {
     for operation in all_operations() {
         let expected_error = match &operation {
             PersonalOperation::AddAccount { .. } => PersonalErrorCode::PluginUnavailable,
+
+            PersonalOperation::RestoreAccount { account_id }
+            | PersonalOperation::DisconnectAccount { account_id }
+            | PersonalOperation::RemoveAccount { account_id } => {
+                if account_id.is_nil() {
+                    PersonalErrorCode::InvalidArgument
+                } else if cfg!(target_os = "linux") {
+                    PersonalErrorCode::NotFound
+                } else {
+                    PersonalErrorCode::PluginUnavailable
+                }
+            }
+
             _ => PersonalErrorCode::UnsupportedOperation,
         };
 
@@ -813,14 +826,11 @@ async fn unauthorized_add_account_is_not_validated() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "Requires packaged Echo plugin and Linux sandbox"]
-async fn owner_can_add_live_echo_account() {
-    use std::{path::PathBuf, sync::Arc};
-
-    use tokio::sync::RwLock;
-
+async fn owner_can_manage_live_echo_account() {
     use crate::plugins::{PluginConfig, PluginManager};
-
-    use ucs_protocol::personal::AccountConnectOutcome;
+    use std::{path::PathBuf, sync::Arc};
+    use tokio::sync::RwLock;
+    use ucs_protocol::personal::AccountOperationOutcome;
 
     let package_directory =
         PathBuf::from(std::env::var("UCS_ECHO_PLUGIN").expect("UCS_ECHO_PLUGIN must be set"));
@@ -854,15 +864,77 @@ async fn owner_can_add_live_echo_account() {
         &mut subscription,
     )
     .await;
+    let lifecycle_responses = match &response.result {
+        PersonalResult::AccountAdded {
+            account,
+            outcome: AccountOperationOutcome::Accepted,
+        } => {
+            let account_id = account.id;
 
-    let registered_accounts = service.accounts().list().await;
+            let mut responses = Vec::new();
+
+            for operation in [
+                PersonalOperation::DisconnectAccount { account_id },
+                PersonalOperation::RestoreAccount { account_id },
+                PersonalOperation::RemoveAccount { account_id },
+            ] {
+                responses.push(
+                    dispatch(
+                        &access,
+                        ClientRole::Owner,
+                        request(operation),
+                        &service,
+                        &mut subscription,
+                    )
+                    .await,
+                );
+            }
+
+            Some((account_id, responses))
+        }
+
+        _ => None,
+    };
+
+    let remaining_accounts = service.accounts().list().await;
 
     // Clean up before asserting the operation result.
     manager.write().await.shutdown().await.unwrap();
 
+    let (account_id, responses) = lifecycle_responses.expect("Account creation must succeed");
+
+    assert_eq!(responses.len(), 3);
+
+    for response in &responses[..2] {
+        match &response.result {
+            PersonalResult::AccountOperationCompleted { account, outcome } => {
+                use ucs_protocol::personal::AccountOperationOutcome;
+
+                assert_eq!(account.id, account_id);
+
+                assert_eq!(*outcome, AccountOperationOutcome::Accepted,);
+            }
+
+            other => {
+                panic!("Unexpected lifecycle result: {other:?}");
+            }
+        }
+    }
+
+    assert!(matches!(
+        &responses[2].result,
+        PersonalResult::AccountRemoved {
+            account_id: removed_id,
+        } if *removed_id == account_id
+    ));
+
+    assert!(remaining_accounts.is_empty());
+
     match response.result {
         PersonalResult::AccountAdded { account, outcome } => {
-            assert_eq!(outcome, AccountConnectOutcome::Accepted,);
+            use ucs_protocol::personal::AccountOperationOutcome;
+
+            assert_eq!(outcome, AccountOperationOutcome::Accepted,);
 
             assert_eq!(account.plugin_id, "org.ucs.echo",);
 
@@ -871,14 +943,109 @@ async fn owner_can_add_live_echo_account() {
             assert!(!account.id.is_nil());
 
             assert_eq!(account.status, ucs_models::AccountStatus::Connecting,);
-
-            assert_eq!(registered_accounts.len(), 1);
-
-            assert_eq!(registered_accounts[0].id, account.id,);
         }
 
         other => {
             panic!("Unexpected response: {other:?}");
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn lifecycle_operations_require_existing_account() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let account_id = Uuid::new_v4();
+
+    for operation in [
+        PersonalOperation::RestoreAccount { account_id },
+        PersonalOperation::DisconnectAccount { account_id },
+        PersonalOperation::RemoveAccount { account_id },
+    ] {
+        let response = dispatch(
+            &access,
+            ClientRole::Owner,
+            request(operation),
+            &service,
+            &mut subscription,
+        )
+        .await;
+
+        assert!(matches!(
+            response.result,
+            PersonalResult::Error {
+                code: PersonalErrorCode::NotFound,
+                ..
+            }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_operations_reject_nil_account_id() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let account_id = Uuid::nil();
+
+    for operation in [
+        PersonalOperation::RestoreAccount { account_id },
+        PersonalOperation::DisconnectAccount { account_id },
+        PersonalOperation::RemoveAccount { account_id },
+    ] {
+        let response = dispatch(
+            &access,
+            ClientRole::Owner,
+            request(operation),
+            &service,
+            &mut subscription,
+        )
+        .await;
+
+        assert!(matches!(
+            response.result,
+            PersonalResult::Error {
+                code: PersonalErrorCode::InvalidArgument,
+                ..
+            }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn unavailable_plugin_does_not_remove_account() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let account = service
+        .accounts()
+        .create("org.ucs.echo", "Personal", vec![])
+        .await
+        .unwrap();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::RemoveAccount {
+            account_id: account.id,
+        }),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::PluginUnavailable,
+            ..
+        }
+    ));
+
+    assert!(service.accounts().get(account.id).await.is_ok());
 }

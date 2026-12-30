@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AccountError {
+    #[error("Another account operation is in progress")]
+    Busy,
+
     #[error("Invalid plugin identifier")]
     InvalidPluginId,
 

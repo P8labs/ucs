@@ -6,6 +6,8 @@ use ucs_models::{Account, AccountStatus, Capability};
 
 use uuid::Uuid;
 
+use crate::personal::accounts::guard::{AccountOperationGuard, OperationRegistry};
+
 use super::{
     error::{AccountError, AccountResult},
     validation::{normalize_display_name, validate_plugin_id},
@@ -16,6 +18,7 @@ const MAX_ACCOUNTS: usize = 64;
 #[derive(Debug, Clone, Default)]
 pub struct AccountManager {
     accounts: Arc<RwLock<HashMap<Uuid, Account>>>,
+    operations: OperationRegistry,
 }
 
 impl AccountManager {
@@ -101,6 +104,15 @@ impl AccountManager {
         }
 
         Ok(account)
+    }
+
+    pub async fn begin_operation(&self, account_id: Uuid) -> AccountResult<AccountOperationGuard> {
+        let guard = self.operations.acquire(account_id)?;
+
+        // Validate existence after acquiring the guard.
+        self.get(account_id).await?;
+
+        Ok(guard)
     }
 
     pub async fn update_status(

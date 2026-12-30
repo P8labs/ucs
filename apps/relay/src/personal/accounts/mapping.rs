@@ -7,7 +7,7 @@ pub(super) fn account_error(error: AccountError) -> PersonalResult {
         AccountError::InvalidPluginId | AccountError::InvalidDisplayName => {
             PersonalErrorCode::InvalidArgument
         }
-
+        AccountError::Busy => PersonalErrorCode::AccountBusy,
         AccountError::NotFound => PersonalErrorCode::NotFound,
 
         AccountError::PluginMismatch => PersonalErrorCode::PermissionDenied,
@@ -26,9 +26,9 @@ pub(super) fn account_error(error: AccountError) -> PersonalResult {
 pub(super) fn operation_error(
     code: PersonalErrorCode,
     message: impl Into<String>,
-) -> PersonalResult {
-    PersonalResult::Error {
+) -> Box<PersonalResult> {
+    Box::new(PersonalResult::Error {
         code,
         message: message.into(),
-    }
+    })
 }
