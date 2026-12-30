@@ -62,6 +62,10 @@ impl PluginConnectionService {
         *self.state.borrow()
     }
 
+    pub fn accepts_events_from(&self, instance_id: uuid::Uuid) -> bool {
+        self.config.instance_id == instance_id && self.state() == ConnectionState::Ready
+    }
+
     pub async fn send_command(&self, command: Command) -> RuntimeResult<CommandResponse> {
         let dispatcher = {
             let slot = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner());

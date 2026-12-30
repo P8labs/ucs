@@ -157,6 +157,12 @@ impl PluginManager {
         Ok(())
     }
 
+    pub fn accepts_event(&self, event: &RuntimeEvent) -> bool {
+        self.supervisor
+            .connection(&event.plugin_id)
+            .is_ok_and(|connection| connection.accepts_events_from(event.instance_id))
+    }
+
     pub fn list(&self) -> Vec<PluginSummary> {
         let mut plugins = Vec::new();
 

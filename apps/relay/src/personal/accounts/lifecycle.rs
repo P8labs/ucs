@@ -178,13 +178,33 @@ async fn execute_linux(
 
     // An explicitly rejected restore must not leave
     // the account stuck in Connecting.
-    if operation == LifecycleOperation::Restore
-        && outcome == AccountOperationOutcome::Rejected
-        && let Err(error) = accounts
-            .update_status(&account.plugin_id, account_id, AccountStatus::Error)
+    if operation == LifecycleOperation::Restore && outcome == AccountOperationOutcome::Rejected {
+        match accounts
+            .update_status_if(
+                &account.plugin_id,
+                account_id,
+                AccountStatus::Connecting,
+                AccountStatus::Error,
+            )
             .await
-    {
-        return account_error(error);
+        {
+            Ok(Some(updated)) => {
+                if let Err(error) = service
+                    .events()
+                    .publish_model(ucs_models::Event::AccountUpdated(updated))
+                {
+                    tracing::warn!(
+                        %account_id,
+                        %error,
+                        "Failed to publish account status"
+                    );
+                }
+            }
+
+            Ok(None) => {}
+
+            Err(error) => return account_error(error),
+        }
     }
 
     let account = match accounts.get(account_id).await {

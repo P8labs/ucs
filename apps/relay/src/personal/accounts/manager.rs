@@ -181,6 +181,67 @@ impl AccountManager {
         Ok(account)
     }
 
+    pub async fn apply_plugin_update(
+        &self,
+        plugin_id: &str,
+        account_id: Uuid,
+        status: AccountStatus,
+        external_id: Option<String>,
+    ) -> AccountResult<Option<Account>> {
+        let mut accounts = self.accounts.write().await;
+
+        let entry = accounts
+            .get_mut(&account_id)
+            .ok_or(AccountError::NotFound)?;
+
+        if entry.account.plugin_id != plugin_id {
+            return Err(AccountError::PluginMismatch);
+        }
+
+        match entry.desired_state {
+            DesiredState::Removing => {
+                return Ok(None);
+            }
+
+            DesiredState::Disconnected => {
+                if status != AccountStatus::Disconnected {
+                    return Ok(None);
+                }
+            }
+
+            DesiredState::Connected => {}
+        }
+
+        let mut updated = entry.account.clone();
+
+        updated.status = status;
+
+        if let Some(external_id) = external_id {
+            updated.external_id = Some(external_id);
+        }
+
+        if updated.status == entry.account.status
+            && updated.external_id == entry.account.external_id
+        {
+            return Ok(None);
+        }
+
+        if updated.external_id != entry.account.external_id
+            && let Some(repository) = &self.repository
+        {
+            let stored = StoredAccount::from_account(&updated, entry.desired_state);
+
+            repository
+                .update(&stored)
+                .await
+                .map_err(|_| AccountError::Storage)?;
+        }
+
+        entry.account = updated.clone();
+
+        Ok(Some(updated))
+    }
+
     pub async fn begin_operation(&self, account_id: Uuid) -> AccountResult<AccountOperationGuard> {
         let guard = self.operations.acquire(account_id)?;
 
@@ -208,6 +269,36 @@ impl AccountManager {
         entry.account.status = status;
 
         Ok(entry.account.clone())
+    }
+
+    pub async fn update_status_if(
+        &self,
+        plugin_id: &str,
+        account_id: Uuid,
+        expected: AccountStatus,
+        status: AccountStatus,
+    ) -> AccountResult<Option<Account>> {
+        let mut accounts = self.accounts.write().await;
+
+        let entry = accounts
+            .get_mut(&account_id)
+            .ok_or(AccountError::NotFound)?;
+
+        if entry.account.plugin_id != plugin_id {
+            return Err(AccountError::PluginMismatch);
+        }
+
+        if entry.account.status != expected {
+            return Ok(None);
+        }
+
+        if entry.account.status == status {
+            return Ok(None);
+        }
+
+        entry.account.status = status;
+
+        Ok(Some(entry.account.clone()))
     }
 
     pub async fn set_desired_state(
@@ -293,5 +384,149 @@ impl AccountManager {
     #[cfg(test)]
     pub async fn count(&self) -> usize {
         self.accounts.read().await.len()
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    const PLUGIN_ID: &str = "org.ucs.echo";
+
+    async fn setup() -> (AccountManager, Account) {
+        let manager = AccountManager::new();
+
+        let account = manager.create(PLUGIN_ID, "Echo", Vec::new()).await.unwrap();
+
+        (manager, account)
+    }
+
+    #[tokio::test]
+    async fn applies_plugin_account_update() {
+        let (manager, account) = setup().await;
+
+        let updated = manager
+            .apply_plugin_update(
+                PLUGIN_ID,
+                account.id,
+                AccountStatus::Connected,
+                Some("external-123".into()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(updated.status, AccountStatus::Connected);
+
+        assert_eq!(updated.external_id.as_deref(), Some("external-123"));
+
+        assert_eq!(manager.get(account.id).await.unwrap(), updated);
+    }
+
+    #[tokio::test]
+    async fn rejects_cross_plugin_update() {
+        let (manager, account) = setup().await;
+
+        let result = manager
+            .apply_plugin_update("org.ucs.other", account.id, AccountStatus::Connected, None)
+            .await;
+
+        assert!(matches!(result, Err(AccountError::PluginMismatch)));
+    }
+
+    #[tokio::test]
+    async fn ignores_duplicate_update() {
+        let (manager, account) = setup().await;
+
+        let result = manager
+            .apply_plugin_update(PLUGIN_ID, account.id, AccountStatus::Disconnected, None)
+            .await
+            .unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn ignores_connection_after_disconnect_intent() {
+        let (manager, account) = setup().await;
+
+        manager
+            .set_desired_state(PLUGIN_ID, account.id, DesiredState::Disconnected)
+            .await
+            .unwrap();
+
+        let result = manager
+            .apply_plugin_update(PLUGIN_ID, account.id, AccountStatus::Connected, None)
+            .await
+            .unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn ignores_updates_during_removal() {
+        let (manager, account) = setup().await;
+
+        manager
+            .set_desired_state(PLUGIN_ID, account.id, DesiredState::Removing)
+            .await
+            .unwrap();
+
+        let result = manager
+            .apply_plugin_update(
+                PLUGIN_ID,
+                account.id,
+                AccountStatus::Connected,
+                Some("external-123".into()),
+            )
+            .await
+            .unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn removed_account_cannot_be_recreated() {
+        let (manager, account) = setup().await;
+
+        manager.remove(PLUGIN_ID, account.id).await.unwrap();
+
+        let result = manager
+            .apply_plugin_update(PLUGIN_ID, account.id, AccountStatus::Connected, None)
+            .await;
+
+        assert!(matches!(result, Err(AccountError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn preserves_newer_connection_status() {
+        let (manager, account) = setup().await;
+
+        manager
+            .update_status(PLUGIN_ID, account.id, AccountStatus::Connecting)
+            .await
+            .unwrap();
+
+        manager
+            .apply_plugin_update(PLUGIN_ID, account.id, AccountStatus::Connected, None)
+            .await
+            .unwrap();
+
+        let result = manager
+            .update_status_if(
+                PLUGIN_ID,
+                account.id,
+                AccountStatus::Connecting,
+                AccountStatus::Error,
+            )
+            .await
+            .unwrap();
+
+        assert!(result.is_none());
+
+        assert_eq!(
+            manager.get(account.id).await.unwrap().status,
+            AccountStatus::Connected
+        );
     }
 }

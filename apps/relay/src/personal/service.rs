@@ -62,12 +62,12 @@ impl PersonalService {
         &self.events
     }
 
-    pub(super) fn accounts(&self) -> &AccountManager {
+    pub(crate) fn accounts(&self) -> &AccountManager {
         &self.accounts
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn plugins(&self) -> Option<&SharedPluginManager> {
+    pub(crate) fn plugins(&self) -> Option<&SharedPluginManager> {
         self.plugins.as_ref()
     }
 }

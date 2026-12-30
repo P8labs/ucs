@@ -90,11 +90,16 @@ async fn main() -> Result<()> {
 
     // Subscribe before starting plugins.
     #[cfg(target_os = "linux")]
-    let plugin_event_task = plugin_manager.as_ref().map(|manager| {
-        let receiver = manager.subscribe_events();
+    let plugin_event_receiver = plugin_manager
+        .as_ref()
+        .map(|manager| manager.subscribe_events());
 
-        tokio::spawn(plugins::events::listen(receiver))
-    });
+    // #[cfg(target_os = "linux")]
+    // let plugin_event_task = plugin_manager.as_ref().map(|manager| {
+    //     let receiver = manager.subscribe_events();
+    //     let service = personal_service.clone();
+    //     tokio::spawn(plugins::events::listen(receiver, service))
+    // });
 
     // Start and validate configured plugins.
     #[cfg(target_os = "linux")]
@@ -102,8 +107,6 @@ async fn main() -> Result<()> {
         Some(mut manager) => {
             let startup_result = async {
                 manager.start_all().await?;
-
-                manager.check_health("org.ucs.echo").await?;
 
                 Ok::<(), anyhow::Error>(())
             }
@@ -115,11 +118,6 @@ async fn main() -> Result<()> {
                         error = %cleanup_error,
                         "Plugin cleanup failed"
                     );
-                }
-
-                if let Some(task) = plugin_event_task {
-                    task.abort();
-                    let _ = task.await;
                 }
 
                 storage.close().await;
@@ -149,6 +147,14 @@ async fn main() -> Result<()> {
     if let Some(manager) = &plugin_manager {
         personal_service.attach_plugins(Arc::clone(manager));
     }
+
+    // Start processing authenticated plugin events.
+    #[cfg(target_os = "linux")]
+    let plugin_event_task = plugin_event_receiver.map(|receiver| {
+        let service = personal_service.clone();
+
+        tokio::spawn(plugins::events::listen(receiver, service))
+    });
 
     // Recover accounts without blocking the relay listener.
     #[cfg(target_os = "linux")]
