@@ -35,7 +35,8 @@ sqlx = { version = "0.8", default-features = false, features = [
     "sqlite",
 ] }
 rustix = { version = "1", features = ["fs", "process"] }
-
+argon2 = { version = "0.5", features = ["zeroize"] }
+chacha20poly1305 = "0.10"
 prost = "0.14"
 tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"

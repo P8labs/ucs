@@ -3,6 +3,27 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
+    #[error("Invalid encrypted identity format")]
+    InvalidEncryptedIdentity,
+
+    #[error("Unsupported encrypted identity version: {0}")]
+    UnsupportedIdentityVersion(u8),
+
+    #[error("Passphrase must not be empty")]
+    EmptyPassphrase,
+
+    #[error("Passphrase exceeds the maximum supported size")]
+    PassphraseTooLong,
+
+    #[error("Identity key derivation failed")]
+    KeyDerivationFailed,
+
+    #[error("Identity encryption failed")]
+    EncryptionFailed,
+
+    #[error("Incorrect passphrase or corrupted identity")]
+    DecryptionFailed,
+
     #[error("Identity already exists")]
     IdentityAlreadyExists,
 

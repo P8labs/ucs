@@ -151,7 +151,7 @@ fn initialize_directory(_root: &Path) -> CryptoResult<()> {
     Err(CryptoError::UnsupportedPlatform)
 }
 
-fn valid_address(address: &str) -> bool {
+pub(crate) fn valid_address(address: &str) -> bool {
     !address.is_empty()
         && address.len() <= 253
         && address.split('.').all(|label| {
