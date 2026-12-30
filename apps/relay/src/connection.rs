@@ -82,7 +82,6 @@ pub async fn handle(
                 Client {
                     id: connection_id,
                     sender: tx.clone(),
-                    public_key,
                 },
             );
 

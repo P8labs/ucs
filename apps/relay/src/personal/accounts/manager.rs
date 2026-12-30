@@ -147,7 +147,7 @@ impl AccountManager {
 
         accounts.remove(&account_id).ok_or(AccountError::NotFound)
     }
-
+    #[cfg(test)]
     pub async fn count(&self) -> usize {
         self.accounts.read().await.len()
     }

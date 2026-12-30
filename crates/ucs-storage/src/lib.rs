@@ -1,8 +1,8 @@
 mod database;
+pub mod encryption;
 mod error;
 mod identity;
 mod schema;
-
 pub use database::Database;
 
 pub use error::{StorageError, StorageResult};

@@ -10,7 +10,6 @@ pub type SharedState = Arc<Mutex<RelayState>>;
 pub struct Client {
     pub id: Uuid,
     pub sender: PacketSender,
-    pub public_key: [u8; 32],
 }
 
 pub struct ConnectionRequest {
