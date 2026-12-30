@@ -38,7 +38,7 @@ pub async fn execute(
 
     #[cfg(target_os = "linux")]
     {
-        execute_linux(service, account_id, operation).await
+        execute_linux(service, account_id, operation, None).await
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -101,6 +101,7 @@ async fn execute_linux(
     service: &PersonalService,
     account_id: Uuid,
     operation: LifecycleOperation,
+    recovery: Option<(DesiredState, Uuid)>,
 ) -> PersonalResult {
     let accounts = service.accounts();
 
@@ -114,12 +115,32 @@ async fn execute_linux(
         Err(error) => return account_error(error),
     };
 
-    // Persist the owner's intent before contacting the plugin.
     let desired_state = match operation {
         LifecycleOperation::Restore => DesiredState::Connected,
+
         LifecycleOperation::Disconnect => DesiredState::Disconnected,
+
         LifecycleOperation::Remove => DesiredState::Removing,
     };
+
+    if let Some((expected, _)) = recovery {
+        let current = match accounts.desired_state(account_id).await {
+            Ok(state) => state,
+            Err(error) => return account_error(error),
+        };
+
+        if current != expected {
+            return *operation_error(
+                PersonalErrorCode::AccountBusy,
+                "Account recovery intent is outdated",
+            );
+        }
+    } else if let Err(error) = accounts
+        .set_desired_state(&account.plugin_id, account_id, desired_state)
+        .await
+    {
+        return account_error(error);
+    }
 
     if let Err(error) = accounts
         .set_desired_state(&account.plugin_id, account_id, desired_state)
@@ -132,6 +153,15 @@ async fn execute_linux(
         Ok(resolved) => resolved,
         Err(error) => return *error,
     };
+
+    if let Some((_, instance_id)) = recovery
+        && !connection.accepts_events_from(instance_id)
+    {
+        return *operation_error(
+            PersonalErrorCode::PluginUnavailable,
+            "Plugin instance changed during recovery",
+        );
+    }
 
     // Set Connecting before IPC so a subsequent plugin event
     // can report the actual connection state.
@@ -213,4 +243,33 @@ async fn execute_linux(
     };
 
     PersonalResult::AccountOperationCompleted { account, outcome }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn execute_recovery(
+    service: &PersonalService,
+    account_id: Uuid,
+    desired_state: DesiredState,
+    instance_id: Uuid,
+) -> PersonalResult {
+    let operation = match desired_state {
+        DesiredState::Connected => LifecycleOperation::Restore,
+
+        DesiredState::Removing => LifecycleOperation::Remove,
+
+        DesiredState::Disconnected => {
+            return *operation_error(
+                PersonalErrorCode::InvalidArgument,
+                "Account does not require recovery",
+            );
+        }
+    };
+
+    execute_linux(
+        service,
+        account_id,
+        operation,
+        Some((desired_state, instance_id)),
+    )
+    .await
 }

@@ -197,6 +197,17 @@ impl PluginSupervisor {
 
         plugins
     }
+    pub fn subscribe_connection(
+        &self,
+        plugin_id: &str,
+    ) -> RuntimeResult<watch::Receiver<Option<PluginConnectionService>>> {
+        let entry = self
+            .plugins
+            .get(plugin_id)
+            .ok_or(RuntimeError::PluginNotRegistered)?;
+
+        Ok(entry.connection.subscribe())
+    }
 
     pub fn connection(&self, plugin_id: &str) -> RuntimeResult<PluginConnectionService> {
         let entry = self

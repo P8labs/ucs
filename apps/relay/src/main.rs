@@ -156,17 +156,12 @@ async fn main() -> Result<()> {
         tokio::spawn(plugins::events::listen(receiver, service))
     });
 
-    // Recover accounts without blocking the relay listener.
+    // Monitor plugin connections and recover accounts.
     #[cfg(target_os = "linux")]
-    let recovery_task = if mode == RelayMode::Personal && plugin_manager.is_some() {
+    let plugin_monitor_task = plugin_manager.as_ref().map(|_| {
         let service = personal_service.clone();
-
-        Some(tokio::spawn(async move {
-            service.recover_accounts().await;
-        }))
-    } else {
-        None
-    };
+        tokio::spawn(plugins::monitor::run(service))
+    });
 
     // Run the relay until failure or shutdown.
     let server_result: Result<()> = tokio::select! {
@@ -193,9 +188,9 @@ async fn main() -> Result<()> {
         }
     };
 
-    // Stop recovery before shutting down plugins.
+    // Stop account recovery before plugin shutdown.
     #[cfg(target_os = "linux")]
-    if let Some(task) = recovery_task {
+    if let Some(task) = plugin_monitor_task {
         task.abort();
         let _ = task.await;
     }

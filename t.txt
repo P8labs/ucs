@@ -1,0 +1,1061 @@
+
+// FILE: crates/ucs-runtime/src/supervisor/worker.rs
+use std::time::Instant;
+use tokio::sync::watch;
+use crate::{
+connection::{ConnectionState, PluginConnectionService},
+events::EventBus,
+manifest::LoadedPlugin,
+security::PluginApproval,
+};
+use super::{
+PluginProcess, PluginStatus, ProcessState, SupervisorConfig,
+backoff::{STABLE_UPTIME, restart_delay, should_restart},
+};
+pub(crate) struct PluginWorker {
+pub plugin: LoadedPlugin,
+pub approval: PluginApproval,
+pub config: SupervisorConfig,
+pub event_bus: EventBus,
+pub status: watch::Sender<PluginStatus>,
+pub stop: watch::Receiver<bool>,
+pub connection: watch::Sender<Option<PluginConnectionService>>,
+}
+impl PluginWorker {
+fn publish(&self, state: ProcessState, pid: Option<u32>, attempts: u32, error: Option<String>) {
+self.status.send_replace(PluginStatus {
+plugin_id: self.plugin.manifest.plugin.id.clone(),
+state,
+pid,
+restart_attempts: attempts,
+last_error: error,
+});
+}
+}
+async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+loop {
+if *stop.borrow_and_update() {
+return;
+}
+if stop.changed().await.is_err() {
+return;
+}
+}
+}
+enum RunOutcome {
+Stopped,
+Exited { failed: bool },
+ConnectionLost,
+ProcessError,
+}
+async fn monitor_process(
+process: &mut PluginProcess,
+stop: &mut watch::Receiver<bool>,
+) -> RunOutcome {
+let mut connection = process.connection().subscribe_state();
+tokio::select! {
+biased;
+_ = wait_for_stop(stop) => {
+RunOutcome::Stopped
+}
+result = process.wait() => {
+match result {
+Ok(status) => RunOutcome::Exited {
+failed: !status.success(),
+},
+Err(_) => RunOutcome::ProcessError,
+}
+}
+_ = async {
+loop {
+let state = *connection.borrow();
+if state != ConnectionState::Ready {
+return;
+}
+if connection.changed().await.is_err() {
+return;
+}
+}
+} => {
+RunOutcome::ConnectionLost
+}
+}
+}
+impl PluginWorker {
+pub async fn run(mut self) {
+let mut attempts = 0_u32;
+loop {
+if *self.stop.borrow() {
+break;
+}
+self.publish(ProcessState::Starting, None, attempts, None);
+let startup = tokio::select! {
+biased;
+_ = wait_for_stop(&mut self.stop) => {
+break;
+}
+result = PluginProcess::spawn(
+&self.plugin,
+&self.approval,
+self.config.clone(),
+self.event_bus.clone(),
+) => result,
+};
+let (failed, error) = match startup {
+Ok(mut process) => {
+let started_at = Instant::now();
+self.connection
+.send_replace(Some(process.connection().clone()));
+self.publish(ProcessState::Running, process.pid(), attempts, None);
+let outcome = monitor_process(&mut process, &mut self.stop).await;
+self.connection.send_replace(None);
+if started_at.elapsed() >= STABLE_UPTIME {
+attempts = 0;
+}
+match outcome {
+RunOutcome::Stopped => {
+self.publish(ProcessState::Stopping, process.pid(), attempts, None);
+if process.shutdown().await.is_err() {
+let _ = process.terminate().await;
+}
+break;
+}
+RunOutcome::Exited { failed } => {
+let _ = process.terminate().await;
+let error =
+failed.then(|| "Plugin process exited unsuccessfully".to_owned());
+(failed, error)
+}
+RunOutcome::ConnectionLost => {
+// The process may have exited normally
+// just before its IPC stream closed.
+let failed = match process.try_wait() {
+Ok(Some(status)) => !status.success(),
+_ => true,
+};
+let _ = process.terminate().await;
+let error = failed.then(|| "Plugin connection lost".to_owned());
+(failed, error)
+}
+RunOutcome::ProcessError => {
+let _ = process.terminate().await;
+(true, Some("Plugin process monitoring failed".into()))
+}
+}
+}
+Err(error) => {
+tracing::error!(
+plugin_id = %self.plugin.manifest.plugin.id,
+error = %error,
+"Plugin startup failed"
+);
+(true, Some(format!("Plugin startup failed: {error}")))
+}
+};
+if *self.stop.borrow() {
+break;
+}
+let restart = &self.plugin.manifest.restart;
+if !should_restart(restart.policy, failed) || attempts >= restart.max_attempts {
+self.publish(
+if failed {
+ProcessState::Failed
+} else {
+ProcessState::Stopped
+},
+None,
+attempts,
+error,
+);
+return;
+}
+attempts += 1;
+let delay = restart_delay(restart, attempts);
+self.publish(ProcessState::Backoff, None, attempts, error);
+tokio::select! {
+biased;
+_ = wait_for_stop(&mut self.stop) => {
+break;
+}
+_ = tokio::time::sleep(delay) => {}
+}
+}
+self.connection.send_replace(None);
+self.publish(ProcessState::Stopped, None, attempts, None);
+}
+}
+
+// FILE: crates/ucs-runtime/src/supervisor/status.rs
+use super::ProcessState;
+#[derive(Debug, Clone)]
+pub struct PluginStatus {
+pub plugin_id: String,
+pub state: ProcessState,
+pub pid: Option<u32>,
+pub restart_attempts: u32,
+pub last_error: Option<String>,
+}
+impl PluginStatus {
+pub fn new(plugin_id: impl Into<String>) -> Self {
+Self {
+plugin_id: plugin_id.into(),
+state: ProcessState::Stopped,
+pid: None,
+restart_attempts: 0,
+last_error: None,
+}
+}
+}
+
+// FILE: apps/relay/src/plugins/manager.rs
+use std::{collections::HashMap, time::Duration};
+use anyhow::{Context, Result, bail, ensure};
+use tempfile::TempDir;
+use ucs_models::Capability;
+use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
+use ucs_protocol::personal::{PluginState, PluginSummary};
+use ucs_runtime::{
+connection::PluginConnectionService,
+events::RuntimeEvent,
+manifest::load_plugin,
+security::PluginApproval,
+supervisor::{PluginSupervisor, ProcessState, SupervisorConfig},
+};
+use super::config::PluginConfig;
+const ECHO_PLUGIN_ID: &str = "org.ucs.echo";
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+#[derive(Debug, Clone)]
+struct PluginMetadata {
+name: String,
+version: String,
+}
+pub struct PluginManager {
+supervisor: PluginSupervisor,
+metadata: HashMap<String, PluginMetadata>,
+_runtime_directory: TempDir,
+}
+impl PluginManager {
+pub fn new(config: PluginConfig) -> Result<Self> {
+let runtime_directory = tempfile::Builder::new()
+.prefix("ucs-relay-")
+.tempdir_in("/tmp")
+.context("Unable to create plugin runtime directory")?;
+let supervisor_config = SupervisorConfig::new(
+runtime_directory.path().join("runtime"),
+config.data_directory,
+);
+let mut supervisor = PluginSupervisor::new(supervisor_config);
+let plugin = load_plugin(&config.package_directory)?;
+ensure!(
+plugin.manifest.plugin.id == ECHO_PLUGIN_ID,
+"Only the trusted Echo plugin is supported \
+by this development configuration"
+);
+let plugin_id = plugin.manifest.plugin.id.clone();
+let metadata = PluginMetadata {
+name: plugin.manifest.plugin.name.clone(),
+version: plugin.manifest.plugin.version.clone(),
+};
+let mut approval = PluginApproval::denied(&plugin.manifest);
+approval.capabilities.extend([
+Capability::SendText,
+Capability::ReceiveText,
+Capability::ListConversations,
+]);
+supervisor.register(plugin, approval)?;
+let metadata = HashMap::from([(plugin_id, metadata)]);
+Ok(Self {
+supervisor,
+metadata,
+_runtime_directory: runtime_directory,
+})
+}
+pub async fn start_all(&mut self) -> Result<()> {
+let plugin_ids: Vec<String> = self.metadata.keys().cloned().collect();
+for plugin_id in plugin_ids {
+tracing::info!(
+plugin_id = %plugin_id,
+"Starting plugin"
+);
+if let Err(error) = self.start_plugin(&plugin_id).await {
+if let Err(cleanup_error) = self.shutdown().await {
+tracing::error!(
+error = %cleanup_error,
+"Plugin startup cleanup failed"
+);
+}
+return Err(error);
+}
+}
+Ok(())
+}
+async fn start_plugin(&mut self, plugin_id: &str) -> Result<()> {
+self.supervisor.start(plugin_id).await?;
+let mut status = self.supervisor.subscribe_status(plugin_id)?;
+tokio::time::timeout(STARTUP_TIMEOUT, async {
+loop {
+let current = status.borrow_and_update().clone();
+match current.state {
+ProcessState::Running => {
+tracing::info!(
+plugin_id = %plugin_id,
+pid = ?current.pid,
+"Plugin ready"
+);
+return Ok(());
+}
+ProcessState::Failed => {
+bail!("Plugin {} failed: {:?}", plugin_id, current.last_error,);
+}
+ProcessState::Stopped => {
+bail!("Plugin {} stopped during startup", plugin_id,);
+}
+_ => {}
+}
+status.changed().await?;
+}
+})
+.await
+.context("Plugin startup timed out")?
+}
+pub async fn shutdown(&mut self) -> Result<()> {
+tracing::info!("Shutting down plugin runtime");
+self.supervisor.shutdown_all().await?;
+tracing::info!("Plugin runtime stopped");
+Ok(())
+}
+pub fn accepts_event(&self, event: &RuntimeEvent) -> bool {
+self.supervisor
+.connection(&event.plugin_id)
+.is_ok_and(|connection| connection.accepts_events_from(event.instance_id))
+}
+pub fn list(&self) -> Vec<PluginSummary> {
+let mut plugins = Vec::new();
+for status in self.supervisor.list() {
+let Some(metadata) = self.metadata.get(&status.plugin_id) else {
+continue;
+};
+let capabilities = self
+.supervisor
+.connection(&status.plugin_id)
+.map(|connection| {
+connection
+.effective_capabilities()
+.into_iter()
+.collect::<Vec<_>>()
+})
+.unwrap_or_default();
+plugins.push(PluginSummary {
+id: status.plugin_id,
+name: metadata.name.clone(),
+version: metadata.version.clone(),
+state: map_state(status.state),
+capabilities,
+});
+}
+plugins.sort_by(|a, b| a.id.cmp(&b.id));
+plugins
+}
+pub fn connection(&self, plugin_id: &str) -> Result<PluginConnectionService> {
+Ok(self.supervisor.connection(plugin_id)?)
+}
+pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
+self.supervisor.subscribe_events()
+}
+}
+impl PluginManager {
+pub async fn check_health(&self, plugin_id: &str) -> Result<()> {
+let connection = self.connection(plugin_id)?;
+let response = connection
+.send_command(Command::Health(HealthRequest {}))
+.await?;
+let Response::Health(health) = response else {
+bail!("Unexpected health response");
+};
+ensure!(health.healthy, "Plugin reported unhealthy status");
+tracing::info!(
+plugin_id = %plugin_id,
+uptime_seconds = health.uptime_seconds,
+"Plugin health check passed"
+);
+Ok(())
+}
+}
+fn map_state(state: ProcessState) -> PluginState {
+match state {
+ProcessState::Starting => PluginState::Starting,
+ProcessState::Running => PluginState::Running,
+ProcessState::Stopping => PluginState::Stopping,
+ProcessState::Stopped => PluginState::Stopped,
+ProcessState::Failed => PluginState::Failed,
+ProcessState::Backoff => PluginState::Backoff,
+}
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn maps_starting_state() {
+assert_eq!(map_state(ProcessState::Starting), PluginState::Starting,);
+}
+#[test]
+fn maps_running_state() {
+assert_eq!(map_state(ProcessState::Running), PluginState::Running,);
+}
+#[test]
+fn maps_stopping_state() {
+assert_eq!(map_state(ProcessState::Stopping), PluginState::Stopping,);
+}
+#[test]
+fn maps_stopped_state() {
+assert_eq!(map_state(ProcessState::Stopped), PluginState::Stopped,);
+}
+#[test]
+fn maps_failed_state() {
+assert_eq!(map_state(ProcessState::Failed), PluginState::Failed,);
+}
+#[test]
+fn maps_backoff_state() {
+assert_eq!(map_state(ProcessState::Backoff), PluginState::Backoff,);
+}
+}
+
+// FILE: apps/relay/src/personal/accounts/recovery.rs
+use ucs_storage::accounts::DesiredState;
+use ucs_protocol::personal::{AccountOperationOutcome, PersonalResult};
+use crate::personal::PersonalService;
+use super::lifecycle::{self, LifecycleOperation};
+pub async fn recover(service: &PersonalService) {
+let candidates = service.accounts().recovery_candidates().await;
+tracing::info!(accounts = candidates.len(), "Starting account recovery");
+for (account_id, desired_state) in candidates {
+let operation = match desired_state {
+DesiredState::Connected => LifecycleOperation::Restore,
+DesiredState::Removing => LifecycleOperation::Remove,
+DesiredState::Disconnected => continue,
+};
+let result = lifecycle::execute(service, account_id, operation).await;
+match result {
+PersonalResult::AccountOperationCompleted {
+outcome: AccountOperationOutcome::Accepted,
+..
+} => {
+tracing::info!(
+%account_id,
+"Account restoration accepted"
+);
+}
+PersonalResult::AccountRemoved { .. } => {
+tracing::info!(
+%account_id,
+"Pending account removal completed"
+);
+}
+_ => {
+tracing::warn!(
+%account_id,
+?operation,
+"Account recovery incomplete"
+);
+}
+}
+}
+tracing::info!("Account recovery pass completed");
+}
+
+// FILE: apps/relay/src/personal/accounts/lifecycle.rs
+use ucs_protocol::personal::{PersonalErrorCode, PersonalResult};
+use uuid::Uuid;
+use crate::personal::PersonalService;
+use super::mapping::operation_error;
+#[cfg(target_os = "linux")]
+use {
+super::{mapping::account_error, operations::resolve_plugin},
+ucs_models::AccountStatus,
+ucs_plugin_protocol::v1::{
+DisconnectAccountRequest, RemoveAccountRequest, RestoreAccountRequest,
+host_command::Command, plugin_response::Response,
+},
+ucs_protocol::personal::AccountOperationOutcome,
+ucs_storage::accounts::DesiredState,
+};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleOperation {
+Restore,
+Disconnect,
+Remove,
+}
+pub async fn execute(
+service: &PersonalService,
+account_id: Uuid,
+operation: LifecycleOperation,
+) -> PersonalResult {
+if account_id.is_nil() {
+return *operation_error(
+PersonalErrorCode::InvalidArgument,
+"Invalid account identifier",
+);
+}
+#[cfg(target_os = "linux")]
+{
+execute_linux(service, account_id, operation).await
+}
+#[cfg(not(target_os = "linux"))]
+{
+let _ = (service, operation);
+*operation_error(
+PersonalErrorCode::PluginUnavailable,
+"Plugin runtime requires Linux",
+)
+}
+}
+#[cfg(target_os = "linux")]
+fn build_command(account_id: Uuid, operation: LifecycleOperation) -> Command {
+let account_id = account_id.to_string();
+match operation {
+LifecycleOperation::Restore => {
+Command::RestoreAccount(RestoreAccountRequest { account_id })
+}
+LifecycleOperation::Disconnect => {
+Command::DisconnectAccount(DisconnectAccountRequest { account_id })
+}
+LifecycleOperation::Remove => Command::RemoveAccount(RemoveAccountRequest { account_id }),
+}
+}
+#[cfg(target_os = "linux")]
+fn classify_response(
+operation: LifecycleOperation,
+account_id: Uuid,
+response: Response,
+) -> AccountOperationOutcome {
+let response = match (operation, response) {
+(LifecycleOperation::Restore, Response::RestoreAccount(response)) => response,
+(LifecycleOperation::Disconnect, Response::DisconnectAccount(response)) => response,
+(LifecycleOperation::Remove, Response::RemoveAccount(response)) => response,
+_ => return AccountOperationOutcome::Unknown,
+};
+if response.account_id != account_id.to_string() {
+return AccountOperationOutcome::Unknown;
+}
+if response.accepted {
+AccountOperationOutcome::Accepted
+} else {
+AccountOperationOutcome::Rejected
+}
+}
+#[cfg(target_os = "linux")]
+async fn execute_linux(
+service: &PersonalService,
+account_id: Uuid,
+operation: LifecycleOperation,
+) -> PersonalResult {
+let accounts = service.accounts();
+let _operation_guard = match accounts.begin_operation(account_id).await {
+Ok(guard) => guard,
+Err(error) => return account_error(error),
+};
+let account = match accounts.get(account_id).await {
+Ok(account) => account,
+Err(error) => return account_error(error),
+};
+// Persist the owner's intent before contacting the plugin.
+let desired_state = match operation {
+LifecycleOperation::Restore => DesiredState::Connected,
+LifecycleOperation::Disconnect => DesiredState::Disconnected,
+LifecycleOperation::Remove => DesiredState::Removing,
+};
+if let Err(error) = accounts
+.set_desired_state(&account.plugin_id, account_id, desired_state)
+.await
+{
+return account_error(error);
+}
+let (connection, _) = match resolve_plugin(service, &account.plugin_id).await {
+Ok(resolved) => resolved,
+Err(error) => return *error,
+};
+// Set Connecting before IPC so a subsequent plugin event
+// can report the actual connection state.
+if operation == LifecycleOperation::Restore
+&& let Err(error) = accounts
+.update_status(&account.plugin_id, account_id, AccountStatus::Connecting)
+.await
+{
+return account_error(error);
+}
+tracing::info!(
+%account_id,
+plugin_id = %account.plugin_id,
+?operation,
+"Executing account lifecycle operation"
+);
+let command = build_command(account_id, operation);
+let outcome = match connection.send_command(command).await {
+Ok(response) => classify_response(operation, account_id, response),
+Err(_) => AccountOperationOutcome::Unknown,
+};
+tracing::info!(
+%account_id,
+plugin_id = %account.plugin_id,
+?operation,
+?outcome,
+"Account lifecycle command completed"
+);
+// Delete persistent metadata only after the plugin
+// confirms successful account removal.
+if operation == LifecycleOperation::Remove && outcome == AccountOperationOutcome::Accepted {
+return match accounts.remove(&account.plugin_id, account_id).await {
+Ok(_) => PersonalResult::AccountRemoved { account_id },
+Err(error) => account_error(error),
+};
+}
+// An explicitly rejected restore must not leave
+// the account stuck in Connecting.
+if operation == LifecycleOperation::Restore && outcome == AccountOperationOutcome::Rejected {
+match accounts
+.update_status_if(
+&account.plugin_id,
+account_id,
+AccountStatus::Connecting,
+AccountStatus::Error,
+)
+.await
+{
+Ok(Some(updated)) => {
+if let Err(error) = service
+.events()
+.publish_model(ucs_models::Event::AccountUpdated(updated))
+{
+tracing::warn!(
+%account_id,
+%error,
+"Failed to publish account status"
+);
+}
+}
+Ok(None) => {}
+Err(error) => return account_error(error),
+}
+}
+let account = match accounts.get(account_id).await {
+Ok(account) => account,
+Err(error) => return account_error(error),
+};
+PersonalResult::AccountOperationCompleted { account, outcome }
+}
+
+// FILE: apps/relay/src/personal/accounts/operations.rs
+use ucs_protocol::personal::{PersonalErrorCode, PersonalResult};
+use super::{
+mapping::operation_error,
+validation::{normalize_display_name, validate_plugin_id},
+};
+use crate::personal::PersonalService;
+#[cfg(target_os = "linux")]
+use {
+super::mapping::account_error,
+ucs_models::{AccountStatus, Capability},
+ucs_plugin_protocol::v1::{
+ConnectAccountRequest, host_command::Command, plugin_response::Response,
+},
+ucs_protocol::personal::{AccountOperationOutcome, PluginState},
+ucs_runtime::connection::PluginConnectionService,
+};
+#[cfg(target_os = "linux")]
+pub(super) async fn resolve_plugin(
+service: &PersonalService,
+plugin_id: &str,
+) -> Result<(PluginConnectionService, Vec<Capability>), Box<PersonalResult>> {
+let manager = service.plugins().ok_or_else(|| {
+operation_error(
+PersonalErrorCode::PluginUnavailable,
+"Plugin runtime is unavailable",
+)
+})?;
+let manager = manager.read().await;
+let plugin = manager
+.list()
+.into_iter()
+.find(|plugin| plugin.id == plugin_id)
+.ok_or_else(|| operation_error(PersonalErrorCode::NotFound, "Plugin not found"))?;
+if plugin.state != PluginState::Running {
+return Err(operation_error(
+PersonalErrorCode::PluginUnavailable,
+"Plugin is not running",
+));
+}
+let connection = manager.connection(plugin_id).map_err(|_| {
+operation_error(
+PersonalErrorCode::PluginUnavailable,
+"Plugin connection is unavailable",
+)
+})?;
+let capabilities = connection.effective_capabilities().into_iter().collect();
+Ok((connection, capabilities))
+}
+pub async fn add_account(
+service: &PersonalService,
+plugin_id: &str,
+display_name: &str,
+) -> PersonalResult {
+if validate_plugin_id(plugin_id).is_err() {
+return *operation_error(
+PersonalErrorCode::InvalidArgument,
+"Invalid plugin identifier",
+);
+}
+let display_name = match normalize_display_name(display_name) {
+Ok(name) => name,
+Err(_) => {
+return *operation_error(
+PersonalErrorCode::InvalidArgument,
+"Invalid account display name",
+);
+}
+};
+#[cfg(target_os = "linux")]
+{
+connect_account(service, plugin_id, &display_name).await
+}
+#[cfg(not(target_os = "linux"))]
+{
+let _ = (service, display_name);
+operation_error(
+PersonalErrorCode::PluginUnavailable,
+"Plugin runtime requires Linux",
+)
+}
+}
+#[cfg(target_os = "linux")]
+async fn connect_account(
+service: &PersonalService,
+plugin_id: &str,
+display_name: &str,
+) -> PersonalResult {
+let (connection, capabilities) = match resolve_plugin(service, plugin_id).await {
+Ok(resolved) => resolved,
+Err(error) => return *error,
+};
+let accounts = service.accounts();
+let account = match accounts.create(plugin_id, display_name, capabilities).await {
+Ok(account) => account,
+Err(error) => return account_error(error),
+};
+let _operation_guard = match accounts.begin_operation(account.id).await {
+Ok(guard) => guard,
+Err(error) => return account_error(error),
+};
+let account = match accounts
+.update_status(plugin_id, account.id, AccountStatus::Connecting)
+.await
+{
+Ok(account) => account,
+Err(error) => return account_error(error),
+};
+tracing::info!(
+account_id = %account.id,
+plugin_id = %plugin_id,
+"Connecting external account"
+);
+let command = Command::ConnectAccount(ConnectAccountRequest {
+account_id: account.id.to_string(),
+display_name: account.display_name.clone(),
+});
+let response = connection.send_command(command).await;
+let outcome = match response {
+Ok(Response::ConnectAccount(response)) if response.account_id == account.id.to_string() => {
+if response.accepted {
+AccountOperationOutcome::Accepted
+} else {
+AccountOperationOutcome::Rejected
+}
+}
+Ok(_) => {
+tracing::warn!(
+account_id = %account.id,
+plugin_id = %plugin_id,
+"Invalid account connection response"
+);
+AccountOperationOutcome::Unknown
+}
+Err(_) => {
+tracing::warn!(
+account_id = %account.id,
+plugin_id = %plugin_id,
+"Account connection outcome unknown"
+);
+AccountOperationOutcome::Unknown
+}
+};
+if outcome == AccountOperationOutcome::Rejected
+&& let Err(error) = accounts
+.update_status(plugin_id, account.id, AccountStatus::Error)
+.await
+{
+return account_error(error);
+}
+let account = match accounts.get(account.id).await {
+Ok(account) => account,
+Err(error) => return account_error(error),
+};
+tracing::info!(
+account_id = %account.id,
+plugin_id = %plugin_id,
+outcome = ?outcome,
+"Account connection request completed"
+);
+PersonalResult::AccountAdded { account, outcome }
+}
+
+// FILE: apps/relay/src/personal/service.rs
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use tokio::sync::RwLock;
+#[cfg(target_os = "linux")]
+use crate::plugins::PluginManager;
+use super::{PersonalEventHub, accounts::AccountManager};
+#[cfg(target_os = "linux")]
+pub type SharedPluginManager = Arc<RwLock<PluginManager>>;
+#[cfg(target_os = "linux")]
+use ucs_storage::accounts::AccountRepository;
+#[derive(Clone)]
+pub struct PersonalService {
+events: PersonalEventHub,
+accounts: AccountManager,
+#[cfg(target_os = "linux")]
+plugins: Option<SharedPluginManager>,
+}
+impl PersonalService {
+pub fn new() -> Self {
+Self {
+events: PersonalEventHub::new(),
+accounts: AccountManager::new(),
+#[cfg(target_os = "linux")]
+plugins: None,
+}
+}
+#[cfg(target_os = "linux")]
+pub async fn persistent(repository: AccountRepository) -> anyhow::Result<Self> {
+let accounts = AccountManager::persistent(repository).await?;
+Ok(Self {
+events: PersonalEventHub::new(),
+accounts,
+plugins: None,
+})
+}
+#[cfg(target_os = "linux")]
+pub fn attach_plugins(&mut self, plugins: SharedPluginManager) {
+self.plugins = Some(plugins);
+}
+#[cfg(target_os = "linux")]
+pub async fn recover_accounts(&self) {
+super::accounts::recovery::recover(self).await;
+}
+pub fn events(&self) -> &PersonalEventHub {
+&self.events
+}
+pub(crate) fn accounts(&self) -> &AccountManager {
+&self.accounts
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn plugins(&self) -> Option<&SharedPluginManager> {
+self.plugins.as_ref()
+}
+}
+impl Default for PersonalService {
+fn default() -> Self {
+Self::new()
+}
+}
+
+// FILE: apps/relay/src/main.rs
+mod config;
+mod connection;
+mod personal;
+mod router;
+mod security;
+mod server;
+mod state;
+mod storage;
+#[cfg(target_os = "linux")]
+mod plugins;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use tokio::sync::RwLock;
+#[cfg(target_os = "linux")]
+use plugins::{PluginConfig, PluginManager};
+use anyhow::Result;
+use ucs_protocol::RelayMode;
+use crate::{config::RelayConfig, personal::PersonalService, storage::RelayStorage};
+#[tokio::main]
+async fn main() -> Result<()> {
+tracing_subscriber::fmt().with_target(false).init();
+// Explicit storage initialization.
+if std::env::args().skip(1).any(|arg| arg == "--init-storage") {
+#[cfg(target_os = "linux")]
+{
+let directory = storage::path::data_path()?;
+storage::unlock::initialize(&directory).await?;
+return Ok(());
+}
+#[cfg(not(target_os = "linux"))]
+anyhow::bail!("Secure storage initialization requires Linux");
+}
+let config = RelayConfig::from_env()?;
+let mode = config.access.mode();
+#[cfg(not(target_os = "linux"))]
+if mode == RelayMode::Personal {
+anyhow::bail!("Personal mode currently requires Linux");
+}
+// Open storage and load persistent identities.
+let storage = RelayStorage::open(mode).await?;
+let identities = storage.identities().clone();
+// Load persistent accounts before starting plugins.
+#[cfg(target_os = "linux")]
+let mut personal_service = match mode {
+RelayMode::Personal => {
+let repository = storage
+.account_repository()
+.ok_or_else(|| anyhow::anyhow!("Personal storage repository unavailable"))?;
+PersonalService::persistent(repository).await?
+}
+RelayMode::Public => PersonalService::new(),
+};
+#[cfg(not(target_os = "linux"))]
+let personal_service = PersonalService::new();
+// Configure the plugin runtime.
+#[cfg(target_os = "linux")]
+let plugin_manager = {
+let plugin_config = PluginConfig::from_env()?;
+match (mode, plugin_config) {
+(RelayMode::Personal, Some(config)) => Some(PluginManager::new(config)?),
+(RelayMode::Public, Some(_)) => {
+anyhow::bail!("Plugins require UCS_MODE=personal");
+}
+(_, None) => None,
+}
+};
+// Subscribe before starting plugins.
+#[cfg(target_os = "linux")]
+let plugin_event_receiver = plugin_manager
+.as_ref()
+.map(|manager| manager.subscribe_events());
+// #[cfg(target_os = "linux")]
+// let plugin_event_task = plugin_manager.as_ref().map(|manager| {
+//     let receiver = manager.subscribe_events();
+//     let service = personal_service.clone();
+//     tokio::spawn(plugins::events::listen(receiver, service))
+// });
+// Start and validate configured plugins.
+#[cfg(target_os = "linux")]
+let plugin_manager = match plugin_manager {
+Some(mut manager) => {
+let startup_result = async {
+manager.start_all().await?;
+Ok::<(), anyhow::Error>(())
+}
+.await;
+if let Err(error) = startup_result {
+if let Err(cleanup_error) = manager.shutdown().await {
+tracing::error!(
+error = %cleanup_error,
+"Plugin cleanup failed"
+);
+}
+storage.close().await;
+return Err(error);
+}
+for plugin in manager.list() {
+tracing::info!(
+plugin_id = %plugin.id,
+name = %plugin.name,
+version = %plugin.version,
+state = ?plugin.state,
+capabilities = ?plugin.capabilities,
+"Registered plugin"
+);
+}
+Some(Arc::new(RwLock::new(manager)))
+}
+None => None,
+};
+// Attach plugins to the EXISTING persistent service.
+#[cfg(target_os = "linux")]
+if let Some(manager) = &plugin_manager {
+personal_service.attach_plugins(Arc::clone(manager));
+}
+// Start processing authenticated plugin events.
+#[cfg(target_os = "linux")]
+let plugin_event_task = plugin_event_receiver.map(|receiver| {
+let service = personal_service.clone();
+tokio::spawn(plugins::events::listen(receiver, service))
+});
+// Recover accounts without blocking the relay listener.
+#[cfg(target_os = "linux")]
+let recovery_task = if mode == RelayMode::Personal && plugin_manager.is_some() {
+let service = personal_service.clone();
+Some(tokio::spawn(async move {
+service.recover_accounts().await;
+}))
+} else {
+None
+};
+// Run the relay until failure or shutdown.
+let server_result: Result<()> = tokio::select! {
+result = server::run(
+config,
+identities,
+personal_service,
+) => {
+result
+}
+signal = tokio::signal::ctrl_c() => {
+match signal {
+Ok(()) => {
+tracing::info!(
+"Relay shutdown requested"
+);
+Ok(())
+}
+Err(error) => Err(error.into()),
+}
+}
+};
+// Stop recovery before shutting down plugins.
+#[cfg(target_os = "linux")]
+if let Some(task) = recovery_task {
+task.abort();
+let _ = task.await;
+}
+// Shut down plugin processes.
+#[cfg(target_os = "linux")]
+let plugin_shutdown_result = match &plugin_manager {
+Some(manager) => {
+let mut manager = manager.write().await;
+manager.shutdown().await
+}
+None => Ok(()),
+};
+// Stop the plugin event listener.
+#[cfg(target_os = "linux")]
+if let Some(task) = plugin_event_task {
+task.abort();
+let _ = task.await;
+}
+// Close persistent storage last.
+storage.close().await;
+#[cfg(target_os = "linux")]
+if let Err(error) = &plugin_shutdown_result {
+tracing::error!(
+%error,
+"Plugin shutdown failed"
+);
+}
+server_result?;
+#[cfg(target_os = "linux")]
+plugin_shutdown_result?;
+tracing::info!("UCS relay stopped");
+Ok(())
+}

@@ -173,12 +173,33 @@ async fn connect_account(
         }
     };
 
-    if outcome == AccountOperationOutcome::Rejected
-        && let Err(error) = accounts
-            .update_status(plugin_id, account.id, AccountStatus::Error)
+    if outcome == AccountOperationOutcome::Rejected {
+        match accounts
+            .update_status_if(
+                plugin_id,
+                account.id,
+                AccountStatus::Connecting,
+                AccountStatus::Error,
+            )
             .await
-    {
-        return account_error(error);
+        {
+            Ok(Some(updated)) => {
+                if let Err(error) = service
+                    .events()
+                    .publish_model(ucs_models::Event::AccountUpdated(updated))
+                {
+                    tracing::warn!(
+                        account_id = %account.id,
+                        %error,
+                        "Failed to publish account status"
+                    );
+                }
+            }
+
+            Ok(None) => {}
+
+            Err(error) => return account_error(error),
+        }
     }
 
     let account = match accounts.get(account.id).await {

@@ -231,6 +231,21 @@ impl PluginManager {
 
         Ok(())
     }
+
+    pub fn plugin_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self.metadata.keys().cloned().collect();
+
+        ids.sort();
+
+        ids
+    }
+
+    pub fn subscribe_connection(
+        &self,
+        plugin_id: &str,
+    ) -> Result<tokio::sync::watch::Receiver<Option<PluginConnectionService>>> {
+        Ok(self.supervisor.subscribe_connection(plugin_id)?)
+    }
 }
 
 fn map_state(state: ProcessState) -> PluginState {

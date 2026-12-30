@@ -340,11 +340,21 @@ impl AccountManager {
         Ok(())
     }
 
-    pub async fn recovery_candidates(&self) -> Vec<(Uuid, DesiredState)> {
+    pub async fn desired_state(&self, account_id: Uuid) -> AccountResult<DesiredState> {
+        self.accounts
+            .read()
+            .await
+            .get(&account_id)
+            .map(|entry| entry.desired_state)
+            .ok_or(AccountError::NotFound)
+    }
+
+    pub async fn recovery_candidates_for(&self, plugin_id: &str) -> Vec<(Uuid, DesiredState)> {
         let accounts = self.accounts.read().await;
 
         let mut candidates: Vec<_> = accounts
             .values()
+            .filter(|entry| entry.account.plugin_id == plugin_id)
             .filter_map(|entry| match entry.desired_state {
                 DesiredState::Connected | DesiredState::Removing => {
                     Some((entry.account.id, entry.desired_state))
@@ -357,6 +367,36 @@ impl AccountManager {
         candidates.sort_by_key(|(id, _)| *id);
 
         candidates
+    }
+
+    pub async fn invalidate_plugin(&self, plugin_id: &str) -> Vec<Account> {
+        let mut accounts = self.accounts.write().await;
+
+        let mut updated = Vec::new();
+
+        for entry in accounts.values_mut() {
+            if entry.account.plugin_id != plugin_id {
+                continue;
+            }
+
+            let status = match entry.desired_state {
+                DesiredState::Connected => AccountStatus::Reconnecting,
+
+                DesiredState::Disconnected | DesiredState::Removing => AccountStatus::Disconnected,
+            };
+
+            if entry.account.status == status {
+                continue;
+            }
+
+            entry.account.status = status;
+
+            updated.push(entry.account.clone());
+        }
+
+        updated.sort_by_key(|account| account.id);
+
+        updated
     }
 
     pub async fn remove(&self, plugin_id: &str, account_id: Uuid) -> AccountResult<Account> {
@@ -528,5 +568,120 @@ mod event_tests {
             manager.get(account.id).await.unwrap().status,
             AccountStatus::Connected
         );
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    const PLUGIN: &str = "org.ucs.echo";
+    const OTHER: &str = "org.ucs.other";
+
+    #[tokio::test]
+    async fn invalidates_connected_accounts() {
+        let manager = AccountManager::new();
+
+        let account = manager.create(PLUGIN, "Echo", vec![]).await.unwrap();
+
+        manager
+            .update_status(PLUGIN, account.id, AccountStatus::Connected)
+            .await
+            .unwrap();
+
+        let updated = manager.invalidate_plugin(PLUGIN).await;
+
+        assert_eq!(updated.len(), 1);
+
+        assert_eq!(updated[0].status, AccountStatus::Reconnecting);
+
+        assert_eq!(
+            manager.desired_state(account.id).await.unwrap(),
+            DesiredState::Connected
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidation_is_plugin_scoped() {
+        let manager = AccountManager::new();
+
+        let account = manager.create(OTHER, "Other", vec![]).await.unwrap();
+
+        manager
+            .update_status(OTHER, account.id, AccountStatus::Connected)
+            .await
+            .unwrap();
+
+        manager.invalidate_plugin(PLUGIN).await;
+
+        assert_eq!(
+            manager.get(account.id).await.unwrap().status,
+            AccountStatus::Connected
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnected_accounts_are_not_recovered() {
+        let manager = AccountManager::new();
+
+        let account = manager.create(PLUGIN, "Echo", vec![]).await.unwrap();
+
+        manager
+            .set_desired_state(PLUGIN, account.id, DesiredState::Disconnected)
+            .await
+            .unwrap();
+
+        manager.invalidate_plugin(PLUGIN).await;
+
+        assert!(manager.recovery_candidates_for(PLUGIN).await.is_empty());
+
+        assert_eq!(
+            manager.get(account.id).await.unwrap().status,
+            AccountStatus::Disconnected
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_removal_survives_invalidation() {
+        let manager = AccountManager::new();
+
+        let account = manager.create(PLUGIN, "Echo", vec![]).await.unwrap();
+
+        manager
+            .set_desired_state(PLUGIN, account.id, DesiredState::Removing)
+            .await
+            .unwrap();
+
+        manager.invalidate_plugin(PLUGIN).await;
+
+        assert_eq!(
+            manager.recovery_candidates_for(PLUGIN).await,
+            vec![(account.id, DesiredState::Removing)]
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_candidates_are_plugin_scoped() {
+        let manager = AccountManager::new();
+
+        let account = manager.create(PLUGIN, "Echo", vec![]).await.unwrap();
+
+        manager.create(OTHER, "Other", vec![]).await.unwrap();
+
+        assert_eq!(
+            manager.recovery_candidates_for(PLUGIN).await,
+            vec![(account.id, DesiredState::Connected)]
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_invalidation_is_suppressed() {
+        let manager = AccountManager::new();
+
+        manager.create(PLUGIN, "Echo", vec![]).await.unwrap();
+
+        assert_eq!(manager.invalidate_plugin(PLUGIN).await.len(), 1);
+
+        assert!(manager.invalidate_plugin(PLUGIN).await.is_empty());
     }
 }

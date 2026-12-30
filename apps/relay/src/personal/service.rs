@@ -54,10 +54,9 @@ impl PersonalService {
     }
 
     #[cfg(target_os = "linux")]
-    pub async fn recover_accounts(&self) {
-        super::accounts::recovery::recover(self).await;
+    pub async fn recover_plugin_accounts(&self, plugin_id: &str, instance_id: uuid::Uuid) {
+        super::accounts::recovery::recover_plugin(self, plugin_id, instance_id).await;
     }
-
     pub fn events(&self) -> &PersonalEventHub {
         &self.events
     }

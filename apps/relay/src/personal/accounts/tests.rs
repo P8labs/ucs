@@ -444,7 +444,12 @@ async fn disconnected_account_is_not_restored() {
 
     let restored = AccountManager::persistent(repository).await.unwrap();
 
-    assert!(restored.recovery_candidates().await.is_empty());
+    assert!(
+        restored
+            .recovery_candidates_for("org.ucs.echo")
+            .await
+            .is_empty()
+    );
 
     assert!(restored.get(account.id).await.is_ok());
 }
@@ -474,7 +479,7 @@ async fn pending_removal_survives_restart() {
     let restored = AccountManager::persistent(repository).await.unwrap();
 
     assert_eq!(
-        restored.recovery_candidates().await,
+        restored.recovery_candidates_for("org.ucs.echo").await,
         vec![(account.id, DesiredState::Removing)],
     );
 

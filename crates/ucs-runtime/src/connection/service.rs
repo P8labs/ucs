@@ -61,7 +61,9 @@ impl PluginConnectionService {
     pub fn state(&self) -> ConnectionState {
         *self.state.borrow()
     }
-
+    pub fn instance_id(&self) -> uuid::Uuid {
+        self.config.instance_id
+    }
     pub fn accepts_events_from(&self, instance_id: uuid::Uuid) -> bool {
         self.config.instance_id == instance_id && self.state() == ConnectionState::Ready
     }
