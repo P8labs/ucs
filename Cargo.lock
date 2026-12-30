@@ -2377,10 +2377,12 @@ dependencies = [
 name = "ucs-storage"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
+ "ucs-crypto",
 ]
 
 [[package]]

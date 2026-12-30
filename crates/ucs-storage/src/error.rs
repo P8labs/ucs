@@ -2,6 +2,18 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error("Invalid UCS identity address")]
+    InvalidAddress,
+
+    #[error("Invalid Ed25519 public key")]
+    InvalidPublicKey,
+
+    #[error("Invalid stored identity record")]
+    InvalidIdentityRecord,
+
+    #[error("System clock is invalid")]
+    InvalidSystemTime,
+
     #[error("Database operation failed: {0}")]
     Database(#[from] sqlx::Error),
 
