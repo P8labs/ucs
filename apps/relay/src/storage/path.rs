@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 
 use directories::ProjectDirs;
 
-const DATABASE_FILENAME: &str = "ucs.db";
+pub(super) const DATABASE_FILENAME: &str = "ucs.db";
+pub(super) const DATABASE_SIDECARS: &[&str] = &["ucs.db-wal", "ucs.db-shm", "ucs.db-journal"];
 
 pub fn data_path() -> Result<PathBuf> {
     let directory = match env::var_os("UCS_RELAY_DATA_DIR") {
@@ -33,42 +34,20 @@ pub fn data_path() -> Result<PathBuf> {
     Ok(directory)
 }
 
-pub(super) fn database_path() -> Result<PathBuf> {
-    let directory = match env::var_os("UCS_RELAY_DATA_DIR") {
-        Some(value) => {
-            ensure!(!value.is_empty(), "UCS_RELAY_DATA_DIR cannot be empty");
-
-            PathBuf::from(value)
-        }
-
-        None => {
-            let directories = ProjectDirs::from("in", "P8labs", "ucs")
-                .context("Unable to determine relay data directory")?;
-
-            directories.data_local_dir().join("relay")
-        }
-    };
-
-    ensure!(
-        directory.is_absolute(),
-        "Relay data directory must be absolute"
-    );
-
-    initialize_directory(&directory)?;
-
+pub(super) fn database_path(directory: &Path) -> Result<PathBuf> {
     let path = directory.join(DATABASE_FILENAME);
 
-    initialize_database_file(&path)?;
-
-    for filename in ["ucs.db-wal", "ucs.db-shm", "ucs.db-journal"] {
+    for filename in DATABASE_SIDECARS {
         validate_optional_file(&directory.join(filename))?;
     }
+
+    initialize_database_file(&path)?;
 
     Ok(path)
 }
 
 #[cfg(target_os = "linux")]
-fn initialize_directory(directory: &Path) -> Result<()> {
+pub(super) fn initialize_directory(directory: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
     if let Some(parent) = directory.parent() {
@@ -104,7 +83,7 @@ fn initialize_directory(directory: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn initialize_database_file(path: &Path) -> Result<()> {
+pub(super) fn initialize_database_file(path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     match fs::OpenOptions::new()

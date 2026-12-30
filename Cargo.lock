@@ -2384,15 +2384,19 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
+ "ciborium",
  "ed25519-dalek",
  "hex",
  "rand_core",
  "rustix",
+ "serde",
  "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
  "ucs-crypto",
+ "ucs-models",
+ "uuid",
  "zeroize",
 ]
 

@@ -10,6 +10,8 @@ use ucs_storage::encryption::{
     key_store::StorageKeyStore,
 };
 
+use crate::storage::path;
+
 const CREDENTIAL_NAME: &str = "ucs-storage-unlock";
 
 fn unlock_secret(initialize: bool) -> Result<Zeroizing<Vec<u8>>> {
@@ -52,14 +54,17 @@ fn validate_secret(secret: &[u8]) -> Result<()> {
 
     Ok(())
 }
-
 pub async fn initialize(directory: &Path) -> Result<()> {
     let directory = directory.to_path_buf();
 
     tokio::task::spawn_blocking(move || {
-        // Initialization is only permitted before
-        // creating the database.
-        for name in ["relay.db", "relay.db-wal", "relay.db-shm", "storage.key"] {
+        path::initialize_directory(&directory)?;
+
+        let filenames = [path::DATABASE_FILENAME, "storage.key"]
+            .into_iter()
+            .chain(path::DATABASE_SIDECARS.iter().copied());
+
+        for name in filenames {
             match directory.join(name).symlink_metadata() {
                 Ok(_) => {
                     bail!("Storage already exists: {name}");

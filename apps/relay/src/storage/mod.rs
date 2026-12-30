@@ -1,7 +1,8 @@
-pub mod path;
+pub(crate) mod path;
 
 #[cfg(target_os = "linux")]
-pub mod unlock;
+pub(crate) mod unlock;
+
 use anyhow::{Context, Result};
 
 use ucs_protocol::RelayMode;
@@ -20,16 +21,29 @@ pub struct RelayStorage {
 
 impl RelayStorage {
     pub async fn open(mode: RelayMode) -> Result<Self> {
-        let data_path = path::data_path()?;
-        let path = path::database_path().context("Unable to initialize relay storage path")?;
+        let data_path = path::data_path().context("Unable to resolve relay data directory")?;
+
+        path::initialize_directory(&data_path)
+            .context("Unable to initialize relay data directory")?;
 
         #[cfg(target_os = "linux")]
         let cipher = match mode {
-            RelayMode::Personal => Some(unlock::unlock(&data_path).await?),
+            RelayMode::Personal => Some(
+                unlock::unlock(&data_path)
+                    .await
+                    .context("Unable to unlock personal storage")?,
+            ),
+
             RelayMode::Public => None,
         };
 
-        let database = Database::open(&path)
+        #[cfg(not(target_os = "linux"))]
+        anyhow::ensure!(mode != RelayMode::Personal, "Personal mode requires Linux");
+
+        let database_path =
+            path::database_path(&data_path).context("Unable to initialize relay database path")?;
+
+        let database = Database::open(&database_path)
             .await
             .context("Unable to open relay database")?;
 
@@ -37,13 +51,13 @@ impl RelayStorage {
             .integrity_check()
             .await
             .context("Relay database integrity check failed")?;
+
         let identities = IdentityRegistry::new(database.clone());
         let registered = identities.count().await?;
 
         tracing::info!(
-            path = %path.display(),
-            schema_version =
-                database.schema_version().await?,
+            path = %database_path.display(),
+            schema_version = database.schema_version().await?,
             registered_identities = registered,
             "Relay storage initialized"
         );
@@ -51,6 +65,8 @@ impl RelayStorage {
         Ok(Self {
             database,
             identities,
+
+            #[cfg(target_os = "linux")]
             cipher,
         })
     }

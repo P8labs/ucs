@@ -12,7 +12,13 @@ chacha20poly1305.workspace = true
 rand_core.workspace = true
 zeroize.workspace = true
 argon2.workspace = true
+ucs-models.workspace = true
+serde.workspace = true
+ciborium.workspace = true
+uuid.workspace = true
 hex.workspace = true
+
+
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
 
