@@ -11,3 +11,9 @@ hex.workspace = true
 zeroize.workspace = true
 directories.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

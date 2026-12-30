@@ -3,6 +3,24 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
+    #[error("Unsafe identity directory")]
+    UnsafeIdentityDirectory,
+
+    #[error("Unsafe identity file")]
+    UnsafeIdentityFile,
+
+    #[error("Invalid identity file permissions")]
+    InvalidFilePermissions,
+
+    #[error("Invalid identity file ownership")]
+    InvalidFileOwnership,
+
+    #[error("Identity file has multiple hard links")]
+    InvalidLinkCount,
+
+    #[error("Secure identity storage is unsupported on this platform")]
+    UnsupportedPlatform,
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 

@@ -25,12 +25,6 @@ async fn main() -> Result<()> {
 
     let relay = args.next().unwrap_or_else(|| DEFAULT_RELAY.to_owned());
 
-    let ca_certificate = std::env::var("UCS_TLS_CA").context("UCS_TLS_CA is required")?;
-    let server_name =
-        std::env::var("UCS_TLS_SERVER_NAME").context("UCS_TLS_SERVER_NAME is required")?;
-
-    let config = ClientConfig::new(server_name, ca_certificate);
-
     let identity_store = IdentityStore::new()?;
     let identity = identity_store.load_or_create(&address)?;
 
@@ -40,6 +34,12 @@ async fn main() -> Result<()> {
         println!("{}", hex::encode(identity.public_key()));
         return Ok(());
     }
+
+    let ca_certificate = std::env::var("UCS_TLS_CA").context("UCS_TLS_CA is required")?;
+    let server_name =
+        std::env::var("UCS_TLS_SERVER_NAME").context("UCS_TLS_SERVER_NAME is required")?;
+
+    let config = ClientConfig::new(server_name, ca_certificate);
 
     println!("[UCS] Identity: {}", identity.fingerprint());
     println!("[UCS] Connecting to {relay}...");

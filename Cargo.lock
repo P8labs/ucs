@@ -1619,7 +1619,9 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "rand_core",
+ "rustix",
  "sha2",
+ "tempfile",
  "thiserror",
  "zeroize",
 ]

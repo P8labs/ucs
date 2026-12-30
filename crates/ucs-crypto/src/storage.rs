@@ -1,91 +1,105 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    path::PathBuf,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
 };
 
 use directories::ProjectDirs;
 use zeroize::Zeroizing;
 
-use crate::{CryptoError, CryptoResult, Identity};
+use crate::{CryptoError, CryptoResult, Identity, identity::PRIVATE_KEY_SIZE};
 
+#[cfg(target_os = "linux")]
+mod secure;
+
+#[derive(Debug, Clone)]
 pub struct IdentityStore {
     root: PathBuf,
 }
 
 impl IdentityStore {
     pub fn new() -> CryptoResult<Self> {
-        let dirs =
+        let directories =
             ProjectDirs::from("in", "P8labs", "ucs").ok_or(CryptoError::StorageUnavailable)?;
 
-        let root = dirs.data_local_dir().join("identities");
+        let root = directories.data_local_dir().join("identities");
 
-        fs::create_dir_all(&root)?;
+        Self::with_root(root)
+    }
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+    pub fn with_root(root: impl Into<PathBuf>) -> CryptoResult<Self> {
+        let root = root.into();
 
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        }
+        initialize_directory(&root)?;
 
         Ok(Self { root })
     }
 
-    fn path(&self, address: &str) -> CryptoResult<PathBuf> {
-        if address.is_empty()
-            || address.len() > 253
-            || !address.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-        {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn filename(address: &str) -> CryptoResult<String> {
+        if !valid_address(address) {
             return Err(CryptoError::InvalidAddress);
         }
 
-        Ok(self.root.join(format!("{address}.key")))
+        Ok(format!("{address}.key"))
     }
 
+    #[cfg(target_os = "linux")]
     pub fn load(&self, address: &str) -> CryptoResult<Identity> {
-        let path = self.path(address)?;
+        let filename = Self::filename(address)?;
 
-        let bytes = Zeroizing::new(fs::read(path)?);
+        let directory = secure::open_directory(&self.root)?;
 
-        let key: &[u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| CryptoError::InvalidIdentity)?;
+        let mut file = secure::open_identity(&directory, &filename)?;
 
-        Ok(Identity::from_bytes(key))
+        if file.metadata()?.len() != PRIVATE_KEY_SIZE as u64 {
+            return Err(CryptoError::InvalidIdentity);
+        }
+
+        let mut bytes = Zeroizing::new([0u8; PRIVATE_KEY_SIZE]);
+
+        file.read_exact(&mut bytes[..])?;
+
+        let mut extra = Zeroizing::new([0u8; 1]);
+
+        if file.read(&mut extra[..])? != 0 {
+            return Err(CryptoError::InvalidIdentity);
+        }
+
+        secure::validate_identity_file(&file)?;
+
+        Ok(Identity::from_bytes(&bytes))
     }
 
+    #[cfg(target_os = "linux")]
     pub fn create(&self, address: &str) -> CryptoResult<Identity> {
-        let path = self.path(address)?;
+        let filename = Self::filename(address)?;
+
+        let directory = secure::open_directory(&self.root)?;
+
         let identity = Identity::generate();
 
         let bytes = Zeroizing::new(identity.private_key_bytes());
 
-        let mut options = OpenOptions::new();
-
-        options.write(true).create_new(true);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-
-        let mut file = options.open(path)?;
+        let mut file = secure::create_identity(&directory, &filename)?;
 
         file.write_all(&bytes[..])?;
         file.sync_all()?;
 
         Ok(identity)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn load(&self, _address: &str) -> CryptoResult<Identity> {
+        Err(CryptoError::UnsupportedPlatform)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn create(&self, _address: &str) -> CryptoResult<Identity> {
+        Err(CryptoError::UnsupportedPlatform)
     }
 
     pub fn load_or_create(&self, address: &str) -> CryptoResult<Identity> {
@@ -99,4 +113,48 @@ impl IdentityStore {
             Err(error) => Err(error),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn initialize_directory(root: &Path) -> CryptoResult<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    if let Some(parent) = root.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let result = fs::DirBuilder::new().mode(0o700).create(root);
+
+    match result {
+        Ok(()) => {}
+
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+
+        Err(error) => return Err(error.into()),
+    }
+
+    secure::open_directory(root)?;
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn initialize_directory(_root: &Path) -> CryptoResult<()> {
+    Err(CryptoError::UnsupportedPlatform)
+}
+
+fn valid_address(address: &str) -> bool {
+    !address.is_empty()
+        && address.len() <= 253
+        && address.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
 }

@@ -34,6 +34,7 @@ sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "sqlite",
 ] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 prost = "0.14"
 tonic = { version = "0.14", features = ["transport"] }
