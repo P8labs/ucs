@@ -2,6 +2,12 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AccountError {
+    #[error("Account storage operation failed")]
+    Storage,
+
+    #[error("Account removal is pending")]
+    RemovalPending,
+
     #[error("Another account operation is in progress")]
     Busy,
 

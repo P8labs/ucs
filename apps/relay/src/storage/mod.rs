@@ -80,7 +80,12 @@ impl RelayStorage {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn cipher(&self) -> Option<&StorageCipher> {
-        self.cipher.as_ref()
+    pub fn account_repository(&self) -> Option<ucs_storage::accounts::AccountRepository> {
+        self.cipher.as_ref().map(|cipher| {
+            ucs_storage::accounts::AccountRepository::new(
+                self.database.pool().clone(),
+                cipher.clone(),
+            )
+        })
     }
 }

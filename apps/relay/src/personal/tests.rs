@@ -848,7 +848,7 @@ async fn owner_can_manage_live_echo_account() {
 
     let manager = Arc::new(RwLock::new(manager));
 
-    let service = PersonalService::with_plugins(Arc::clone(&manager));
+    let service = PersonalService::new();
 
     let access = personal_access();
     let mut subscription = PersonalSubscription::new();

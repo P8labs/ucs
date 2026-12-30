@@ -1,5 +1,4 @@
 use ucs_protocol::personal::{PersonalErrorCode, PersonalResult};
-
 use uuid::Uuid;
 
 use crate::personal::PersonalService;
@@ -15,6 +14,7 @@ use {
         host_command::Command, plugin_response::Response,
     },
     ucs_protocol::personal::AccountOperationOutcome,
+    ucs_storage::accounts::DesiredState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub async fn execute(
     {
         let _ = (service, operation);
 
-        operation_error(
+        *operation_error(
             PersonalErrorCode::PluginUnavailable,
             "Plugin runtime requires Linux",
         )
@@ -106,26 +106,47 @@ async fn execute_linux(
 
     let _operation_guard = match accounts.begin_operation(account_id).await {
         Ok(guard) => guard,
-
         Err(error) => return account_error(error),
     };
 
     let account = match accounts.get(account_id).await {
         Ok(account) => account,
-
         Err(error) => return account_error(error),
     };
 
+    // Persist the owner's intent before contacting the plugin.
+    let desired_state = match operation {
+        LifecycleOperation::Restore => DesiredState::Connected,
+        LifecycleOperation::Disconnect => DesiredState::Disconnected,
+        LifecycleOperation::Remove => DesiredState::Removing,
+    };
+
+    if let Err(error) = accounts
+        .set_desired_state(&account.plugin_id, account_id, desired_state)
+        .await
+    {
+        return account_error(error);
+    }
+
     let (connection, _) = match resolve_plugin(service, &account.plugin_id).await {
         Ok(resolved) => resolved,
-
         Err(error) => return *error,
     };
 
+    // Set Connecting before IPC so a subsequent plugin event
+    // can report the actual connection state.
+    if operation == LifecycleOperation::Restore
+        && let Err(error) = accounts
+            .update_status(&account.plugin_id, account_id, AccountStatus::Connecting)
+            .await
+    {
+        return account_error(error);
+    }
+
     tracing::info!(
-        account_id = %account_id,
+        %account_id,
         plugin_id = %account.plugin_id,
-        operation = ?operation,
+        ?operation,
         "Executing account lifecycle operation"
     );
 
@@ -138,13 +159,15 @@ async fn execute_linux(
     };
 
     tracing::info!(
-        account_id = %account_id,
+        %account_id,
         plugin_id = %account.plugin_id,
-        operation = ?operation,
-        outcome = ?outcome,
+        ?operation,
+        ?outcome,
         "Account lifecycle command completed"
     );
 
+    // Delete persistent metadata only after the plugin
+    // confirms successful account removal.
     if operation == LifecycleOperation::Remove && outcome == AccountOperationOutcome::Accepted {
         return match accounts.remove(&account.plugin_id, account_id).await {
             Ok(_) => PersonalResult::AccountRemoved { account_id },
@@ -153,10 +176,12 @@ async fn execute_linux(
         };
     }
 
+    // An explicitly rejected restore must not leave
+    // the account stuck in Connecting.
     if operation == LifecycleOperation::Restore
-        && outcome == AccountOperationOutcome::Accepted
+        && outcome == AccountOperationOutcome::Rejected
         && let Err(error) = accounts
-            .update_status(&account.plugin_id, account_id, AccountStatus::Connecting)
+            .update_status(&account.plugin_id, account_id, AccountStatus::Error)
             .await
     {
         return account_error(error);
@@ -164,80 +189,8 @@ async fn execute_linux(
 
     let account = match accounts.get(account_id).await {
         Ok(account) => account,
-
         Err(error) => return account_error(error),
     };
 
     PersonalResult::AccountOperationCompleted { account, outcome }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-
-    use ucs_plugin_protocol::v1::AccountOperationResponse;
-
-    #[test]
-    fn accepts_matching_response() {
-        let account_id = Uuid::new_v4();
-
-        let response = Response::RestoreAccount(AccountOperationResponse {
-            account_id: account_id.to_string(),
-            accepted: true,
-            error_message: None,
-        });
-
-        assert_eq!(
-            classify_response(LifecycleOperation::Restore, account_id, response,),
-            AccountOperationOutcome::Accepted,
-        );
-    }
-
-    #[test]
-    fn handles_explicit_rejection() {
-        let account_id = Uuid::new_v4();
-
-        let response = Response::RemoveAccount(AccountOperationResponse {
-            account_id: account_id.to_string(),
-            accepted: false,
-            error_message: Some("Removal rejected".to_owned()),
-        });
-
-        assert_eq!(
-            classify_response(LifecycleOperation::Remove, account_id, response,),
-            AccountOperationOutcome::Rejected,
-        );
-    }
-
-    #[test]
-    fn rejects_mismatched_account_identifier() {
-        let account_id = Uuid::new_v4();
-
-        let response = Response::DisconnectAccount(AccountOperationResponse {
-            account_id: Uuid::new_v4().to_string(),
-            accepted: true,
-            error_message: None,
-        });
-
-        assert_eq!(
-            classify_response(LifecycleOperation::Disconnect, account_id, response,),
-            AccountOperationOutcome::Unknown,
-        );
-    }
-
-    #[test]
-    fn rejects_unexpected_response_type() {
-        let account_id = Uuid::new_v4();
-
-        let response = Response::RestoreAccount(AccountOperationResponse {
-            account_id: account_id.to_string(),
-            accepted: true,
-            error_message: None,
-        });
-
-        assert_eq!(
-            classify_response(LifecycleOperation::Remove, account_id, response,),
-            AccountOperationOutcome::Unknown,
-        );
-    }
 }

@@ -8,6 +8,7 @@ use ucs_models::{Account, AccountStatus, Capability};
 pub enum DesiredState {
     Connected,
     Disconnected,
+    Removing,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -7,6 +7,10 @@ pub(super) fn account_error(error: AccountError) -> PersonalResult {
         AccountError::InvalidPluginId | AccountError::InvalidDisplayName => {
             PersonalErrorCode::InvalidArgument
         }
+
+        AccountError::Storage => PersonalErrorCode::Internal,
+
+        AccountError::RemovalPending => PersonalErrorCode::AccountBusy,
         AccountError::Busy => PersonalErrorCode::AccountBusy,
         AccountError::NotFound => PersonalErrorCode::NotFound,
 

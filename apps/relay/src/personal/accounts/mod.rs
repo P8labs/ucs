@@ -6,6 +6,9 @@ mod mapping;
 mod operations;
 mod validation;
 
+#[cfg(target_os = "linux")]
+pub(super) mod recovery;
+
 #[cfg(test)]
 mod tests;
 

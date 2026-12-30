@@ -365,3 +365,148 @@ async fn cancelled_operation_releases_local_guard() {
 
     assert!(manager.begin_operation(account_id).await.is_ok());
 }
+
+async fn persistent_repository() -> (
+    tempfile::TempDir,
+    ucs_storage::Database,
+    ucs_storage::accounts::AccountRepository,
+) {
+    use ucs_storage::{
+        Database,
+        accounts::AccountRepository,
+        encryption::{StorageCipher, StorageKey},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+
+    let database = Database::open(directory.path().join("accounts.db"))
+        .await
+        .unwrap();
+
+    let cipher = StorageCipher::new(StorageKey::generate().unwrap());
+
+    let repository = AccountRepository::new(database.pool().clone(), cipher);
+
+    (directory, database, repository)
+}
+
+#[tokio::test]
+async fn persistent_account_survives_manager_restart() {
+    let (_directory, _database, repository) = persistent_repository().await;
+
+    let manager = AccountManager::persistent(repository.clone())
+        .await
+        .unwrap();
+
+    let account = manager
+        .create("org.ucs.echo", "Personal", Vec::new())
+        .await
+        .unwrap();
+
+    manager
+        .update_status(&account.plugin_id, account.id, AccountStatus::Connected)
+        .await
+        .unwrap();
+
+    drop(manager);
+
+    let restored = AccountManager::persistent(repository).await.unwrap();
+
+    let loaded = restored.get(account.id).await.unwrap();
+
+    assert_eq!(loaded.id, account.id);
+    assert_eq!(loaded.display_name, "Personal");
+
+    assert_eq!(loaded.status, AccountStatus::Disconnected,);
+}
+
+#[tokio::test]
+async fn disconnected_account_is_not_restored() {
+    use ucs_storage::accounts::DesiredState;
+
+    let (_directory, _database, repository) = persistent_repository().await;
+
+    let manager = AccountManager::persistent(repository.clone())
+        .await
+        .unwrap();
+
+    let account = manager
+        .create("org.ucs.echo", "Personal", Vec::new())
+        .await
+        .unwrap();
+
+    manager
+        .set_desired_state(&account.plugin_id, account.id, DesiredState::Disconnected)
+        .await
+        .unwrap();
+
+    drop(manager);
+
+    let restored = AccountManager::persistent(repository).await.unwrap();
+
+    assert!(restored.recovery_candidates().await.is_empty());
+
+    assert!(restored.get(account.id).await.is_ok());
+}
+
+#[tokio::test]
+async fn pending_removal_survives_restart() {
+    use ucs_storage::accounts::DesiredState;
+
+    let (_directory, _database, repository) = persistent_repository().await;
+
+    let manager = AccountManager::persistent(repository.clone())
+        .await
+        .unwrap();
+
+    let account = manager
+        .create("org.ucs.echo", "Personal", Vec::new())
+        .await
+        .unwrap();
+
+    manager
+        .set_desired_state(&account.plugin_id, account.id, DesiredState::Removing)
+        .await
+        .unwrap();
+
+    drop(manager);
+
+    let restored = AccountManager::persistent(repository).await.unwrap();
+
+    assert_eq!(
+        restored.recovery_candidates().await,
+        vec![(account.id, DesiredState::Removing)],
+    );
+
+    assert_eq!(
+        restored
+            .set_desired_state(&account.plugin_id, account.id, DesiredState::Connected,)
+            .await,
+        Err(AccountError::RemovalPending),
+    );
+}
+
+#[tokio::test]
+async fn removed_account_does_not_reappear() {
+    let (_directory, _database, repository) = persistent_repository().await;
+
+    let manager = AccountManager::persistent(repository.clone())
+        .await
+        .unwrap();
+
+    let account = manager
+        .create("org.ucs.echo", "Personal", Vec::new())
+        .await
+        .unwrap();
+
+    manager
+        .remove(&account.plugin_id, account.id)
+        .await
+        .unwrap();
+
+    drop(manager);
+
+    let restored = AccountManager::persistent(repository).await.unwrap();
+
+    assert_eq!(restored.count().await, 0);
+}
