@@ -1484,12 +1484,17 @@ name = "ucs-relay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "directories",
  "futures-util",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "ucs-models",
+ "ucs-plugin-protocol",
  "ucs-protocol",
+ "ucs-runtime",
  "uuid",
 ]
 
