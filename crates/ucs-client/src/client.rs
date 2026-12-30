@@ -10,19 +10,23 @@ use tokio::{
     time::timeout,
 };
 
+use tokio_rustls::client::TlsStream;
 use tokio_util::codec::Framed;
 
 use ucs_protocol::{ClientCodec, ClientPacket, Packet, RelayPacket};
 
+use ucs_transport::tls::{client_connector, connect_tls};
 use uuid::Uuid;
 
-use crate::error::{ClientError, ClientResult};
+use crate::{
+    ClientConfig,
+    error::{ClientError, ClientResult},
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-type Transport = Framed<TcpStream, ClientCodec>;
-
+type Transport = Framed<TlsStream<TcpStream>, ClientCodec>;
 pub struct Client {
     address: String,
     transport: Transport,
@@ -40,20 +44,25 @@ impl Client {
     pub async fn connect(
         relay: impl ToSocketAddrs,
         address: impl Into<String>,
+        config: &ClientConfig,
     ) -> ClientResult<Self> {
-        let address = address.into();
+        let address = address.into().to_ascii_lowercase();
+
+        let connector = client_connector(&config.ca_certificate)?;
 
         let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(relay))
             .await
             .map_err(|_| ClientError::Timeout)??;
 
-        stream.set_nodelay(true)?;
+        let stream = connect_tls(&connector, &config.server_name, stream).await?;
 
         let mut transport = Framed::new(stream, ClientCodec::new());
 
         timeout(
             WRITE_TIMEOUT,
-            transport.send(Packet::new(ClientPacket::Hello { address })),
+            transport.send(Packet::new(ClientPacket::Hello {
+                address: address.clone(),
+            })),
         )
         .await
         .map_err(|_| ClientError::Timeout)??;
@@ -64,7 +73,10 @@ impl Client {
             .ok_or(ClientError::Disconnected)??;
 
         match response.body {
-            RelayPacket::Welcome { address, .. } => Ok(Self { address, transport }),
+            RelayPacket::Welcome {
+                address: accepted_address,
+                ..
+            } if accepted_address == address => Ok(Self { address, transport }),
 
             RelayPacket::Error { code, message } => Err(ClientError::Relay { code, message }),
 

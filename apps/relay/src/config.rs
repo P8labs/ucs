@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr};
+use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -10,6 +10,9 @@ use crate::security::{AccessControl, OwnerIdentity};
 pub struct RelayConfig {
     pub bind: SocketAddr,
     pub access: AccessControl,
+
+    pub tls_certificate: PathBuf,
+    pub tls_private_key: PathBuf,
 }
 
 impl RelayConfig {
@@ -50,6 +53,27 @@ impl RelayConfig {
             "UCS currently requires a loopback listening address"
         );
 
-        Ok(Self { bind, access })
+        let tls_certificate =
+            PathBuf::from(env::var("UCS_TLS_CERT").context("UCS_TLS_CERT is required")?);
+
+        let tls_private_key =
+            PathBuf::from(env::var("UCS_TLS_KEY").context("UCS_TLS_KEY is required")?);
+
+        ensure!(
+            tls_certificate.is_file(),
+            "TLS certificate file does not exist"
+        );
+
+        ensure!(
+            tls_private_key.is_file(),
+            "TLS private key file does not exist"
+        );
+
+        Ok(Self {
+            bind,
+            access,
+            tls_certificate,
+            tls_private_key,
+        })
     }
 }

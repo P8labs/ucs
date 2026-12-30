@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use tokio::io::{self, AsyncBufReadExt, BufReader};
 
-use ucs_client::{Client, ClientSender};
+use ucs_client::{Client, ClientConfig, ClientSender};
 use ucs_protocol::RelayPacket;
 
 use app::App;
@@ -26,7 +26,13 @@ async fn main() -> Result<()> {
 
     println!("[UCS] Connecting to {relay}...");
 
-    let client = Client::connect(relay.as_str(), address).await?;
+    let ca_certificate = std::env::var("UCS_TLS_CA").context("UCS_TLS_CA is required")?;
+    let server_name =
+        std::env::var("UCS_TLS_SERVER_NAME").context("UCS_TLS_SERVER_NAME is required")?;
+
+    let config = ClientConfig::new(server_name, ca_certificate);
+
+    let client = Client::connect(relay.as_str(), address, &config).await?;
 
     let mut app = App::new(client.address().to_owned());
 
@@ -90,7 +96,11 @@ fn print_banner(app: &App) {
     println!("========================================");
     println!("  ADDRESS : {}", app.address);
     println!("  STATUS  : ONLINE");
-    println!("  SECURITY: UNENCRYPTED DEVELOPMENT MODE");
+    println!("  TRANSPORT : TLS 1.3");
+    println!("  KEX       : X25519MLKEM768");
+    println!("  RELAY AUTH: VERIFIED");
+    println!("  CLIENT AUTH: NOT IMPLEMENTED");
+    println!("  E2EE      : DISABLED");
     println!("========================================");
     println!("Type /help for available commands.");
     println!();
@@ -244,7 +254,8 @@ fn handle_packet(packet: RelayPacket, app: &mut App) {
             println!();
             println!("[UCS] Connected to {peer}");
             println!("[UCS] Session: {session_id}");
-            println!("[UCS] Channel is NOT encrypted.");
+            println!("[UCS] Transport encryption active.");
+            println!("[UCS] End-to-end encryption disabled.");
             println!();
 
             app.set_session(session_id, peer);

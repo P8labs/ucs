@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
+use tokio_rustls::server::TlsStream;
 use tokio_util::codec::Framed;
 use tracing::info;
 use ucs_protocol::{ClientPacket, Packet, RelayCodec, RelayPacket};
@@ -14,17 +15,17 @@ use crate::{
     state::{Client, SharedState},
 };
 
+type Transport = Framed<TlsStream<TcpStream>, RelayCodec>;
+
 const CHANNEL_CAPACITY: usize = 64;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn handle(
-    stream: TcpStream,
+    stream: TlsStream<TcpStream>,
     state: SharedState,
     access: Arc<AccessControl>,
 ) -> Result<()> {
-    stream.set_nodelay(true)?;
-
     let mut framed = Framed::new(stream, RelayCodec::new());
 
     let first = timeout(HELLO_TIMEOUT, framed.next()).await?;
@@ -102,7 +103,7 @@ pub async fn handle(
 }
 
 async fn run_connection(
-    mut framed: Framed<TcpStream, RelayCodec>,
+    mut framed: Transport,
     address: &str,
     state: SharedState,
     mut rx: mpsc::Receiver<RelayPacket>,

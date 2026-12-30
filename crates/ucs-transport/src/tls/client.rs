@@ -29,6 +29,7 @@ pub fn client_config(ca_certificate_path: impl AsRef<Path>) -> TransportResult<A
         .with_no_client_auth();
 
     config.enable_early_data = false;
+    config.resumption = rustls::client::Resumption::disabled();
 
     Ok(Arc::new(config))
 }

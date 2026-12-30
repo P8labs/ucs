@@ -28,6 +28,7 @@ pub fn server_config(
         .with_single_cert(certificates, private_key)?;
 
     config.max_early_data_size = 0;
+    config.send_tls13_tickets = 0;
 
     Ok(Arc::new(config))
 }

@@ -23,3 +23,6 @@ tempfile.workspace = true
 
 hex.workspace = true
 ed25519-dalek.workspace = true
+
+ucs-transport.workspace = true
+tokio-rustls.workspace = true

@@ -1543,8 +1543,10 @@ dependencies = [
  "futures-util",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "ucs-protocol",
+ "ucs-transport",
  "uuid",
 ]
 
@@ -1635,6 +1637,7 @@ dependencies = [
  "hex",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -1642,6 +1645,7 @@ dependencies = [
  "ucs-plugin-protocol",
  "ucs-protocol",
  "ucs-runtime",
+ "ucs-transport",
  "uuid",
 ]
 
