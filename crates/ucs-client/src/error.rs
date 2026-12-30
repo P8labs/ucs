@@ -4,6 +4,11 @@ use ucs_protocol::ProtocolError;
 
 #[derive(Debug, Error)]
 pub enum ClientError {
+    #[error("Cryptographic error: {0}")]
+    Crypto(#[from] ucs_crypto::CryptoError),
+
+    #[error("Unexpected authentication response")]
+    AuthenticationProtocol,
     #[error("Secure transport error: {0}")]
     Transport(#[from] ucs_transport::TransportError),
     #[error("I/O error: {0}")]

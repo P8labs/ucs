@@ -13,6 +13,7 @@ use tokio::{
 use tokio_rustls::client::TlsStream;
 use tokio_util::codec::Framed;
 
+use ucs_crypto::{Identity, auth::sign_challenge};
 use ucs_protocol::{ClientCodec, ClientPacket, Packet, RelayPacket};
 
 use ucs_transport::tls::{client_connector, connect_tls};
@@ -44,6 +45,7 @@ impl Client {
     pub async fn connect(
         relay: impl ToSocketAddrs,
         address: impl Into<String>,
+        identity: &Identity,
         config: &ClientConfig,
     ) -> ClientResult<Self> {
         let address = address.into().to_ascii_lowercase();
@@ -62,6 +64,35 @@ impl Client {
             WRITE_TIMEOUT,
             transport.send(Packet::new(ClientPacket::Hello {
                 address: address.clone(),
+                public_key: identity.public_key(),
+            })),
+        )
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+
+        let response = timeout(CONNECT_TIMEOUT, transport.next())
+            .await
+            .map_err(|_| ClientError::Timeout)?
+            .ok_or(ClientError::Disconnected)??;
+
+        let challenge = match response.body {
+            RelayPacket::AuthChallenge { challenge } => challenge,
+
+            RelayPacket::Error { code, message } => {
+                return Err(ClientError::Relay { code, message });
+            }
+
+            _ => {
+                return Err(ClientError::AuthenticationProtocol);
+            }
+        };
+
+        let signature = sign_challenge(identity, &address, &challenge);
+
+        timeout(
+            WRITE_TIMEOUT,
+            transport.send(Packet::new(ClientPacket::Authenticate {
+                signature: signature.to_vec(),
             })),
         )
         .await
@@ -80,7 +111,7 @@ impl Client {
 
             RelayPacket::Error { code, message } => Err(ClientError::Relay { code, message }),
 
-            _ => Err(ClientError::UnexpectedResponse),
+            _ => Err(ClientError::AuthenticationProtocol),
         }
     }
 

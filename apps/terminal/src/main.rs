@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use tokio::io::{self, AsyncBufReadExt, BufReader};
 
 use ucs_client::{Client, ClientConfig, ClientSender};
+use ucs_crypto::IdentityStore;
 use ucs_protocol::RelayPacket;
 
 use app::App;
@@ -24,15 +25,26 @@ async fn main() -> Result<()> {
 
     let relay = args.next().unwrap_or_else(|| DEFAULT_RELAY.to_owned());
 
-    println!("[UCS] Connecting to {relay}...");
-
     let ca_certificate = std::env::var("UCS_TLS_CA").context("UCS_TLS_CA is required")?;
     let server_name =
         std::env::var("UCS_TLS_SERVER_NAME").context("UCS_TLS_SERVER_NAME is required")?;
 
     let config = ClientConfig::new(server_name, ca_certificate);
 
-    let client = Client::connect(relay.as_str(), address, &config).await?;
+    let identity_store = IdentityStore::new()?;
+    let identity = identity_store.load_or_create(&address)?;
+
+    let address = address.to_ascii_lowercase();
+
+    if std::env::var("UCS_PRINT_PUBLIC_KEY").as_deref() == Ok("1") {
+        println!("{}", hex::encode(identity.public_key()));
+        return Ok(());
+    }
+
+    println!("[UCS] Identity: {}", identity.fingerprint());
+    println!("[UCS] Connecting to {relay}...");
+
+    let client = Client::connect(relay.as_str(), address, &identity, &config).await?;
 
     let mut app = App::new(client.address().to_owned());
 
@@ -96,11 +108,12 @@ fn print_banner(app: &App) {
     println!("========================================");
     println!("  ADDRESS : {}", app.address);
     println!("  STATUS  : ONLINE");
-    println!("  TRANSPORT : TLS 1.3");
-    println!("  KEX       : X25519MLKEM768");
-    println!("  RELAY AUTH: VERIFIED");
-    println!("  CLIENT AUTH: NOT IMPLEMENTED");
-    println!("  E2EE      : DISABLED");
+    println!("  TRANSPORT  : TLS 1.3");
+    println!("  KEX        : X25519MLKEM768");
+    println!("  RELAY AUTH : VERIFIED");
+    println!("  CLIENT AUTH: SIGNATURE VERIFIED");
+    println!("  ADDRESS PIN: NOT IMPLEMENTED");
+    println!("  E2EE       : DISABLED");
     println!("========================================");
     println!("Type /help for available commands.");
     println!();
@@ -232,6 +245,9 @@ async fn handle_command(
 
 fn handle_packet(packet: RelayPacket, app: &mut App) {
     match packet {
+        RelayPacket::AuthChallenge { .. } => {
+            println!("[ERROR] Unexpected authentication challenge");
+        }
         RelayPacket::IncomingRequest { request_id, from } => {
             println!();
             println!("[UCS] Incoming request from {from}");

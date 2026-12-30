@@ -50,6 +50,10 @@ pub fn verify(
 ) -> CryptoResult<()> {
     let key = VerifyingKey::from_bytes(public_key).map_err(|_| CryptoError::InvalidPublicKey)?;
 
+    if key.is_weak() {
+        return Err(CryptoError::InvalidPublicKey);
+    }
+
     let signature = Signature::from_bytes(signature);
 
     key.verify_strict(message, &signature)

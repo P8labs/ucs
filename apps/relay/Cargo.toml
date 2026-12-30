@@ -18,6 +18,7 @@ uuid.workspace = true
 ucs-runtime.workspace = true
 ucs-models.workspace = true
 ucs-plugin-protocol.workspace = true
+ucs-crypto.workspace = true
 directories.workspace = true
 tempfile.workspace = true
 
@@ -26,3 +27,4 @@ ed25519-dalek.workspace = true
 
 ucs-transport.workspace = true
 tokio-rustls.workspace = true
+

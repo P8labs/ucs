@@ -8,8 +8,8 @@ use crate::state::{ConnectionRequest, RelayState, Session};
 
 pub fn route(state: &mut RelayState, address: &str, packet: ClientPacket) {
     match packet {
-        ClientPacket::Hello { .. } => {
-            state.error(address, 400, "Already connected");
+        ClientPacket::Hello { .. } | ClientPacket::Authenticate { .. } => {
+            state.error(address, 400, "Authentication already completed");
         }
 
         ClientPacket::Personal { request } => {

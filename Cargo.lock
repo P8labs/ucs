@@ -1545,6 +1545,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "ucs-crypto",
  "ucs-protocol",
  "ucs-transport",
  "uuid",
@@ -1641,6 +1642,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "ucs-crypto",
  "ucs-models",
  "ucs-plugin-protocol",
  "ucs-protocol",
@@ -1678,8 +1680,10 @@ name = "ucs-terminal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hex",
  "tokio",
  "ucs-client",
+ "ucs-crypto",
  "ucs-protocol",
  "uuid",
 ]

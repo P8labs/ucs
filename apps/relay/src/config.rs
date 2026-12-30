@@ -2,8 +2,6 @@ use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use ucs_protocol::RelayMode;
-
 use crate::security::{AccessControl, OwnerIdentity};
 
 #[derive(Debug, Clone)]

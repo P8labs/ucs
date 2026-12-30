@@ -6,7 +6,7 @@ use crate::{
     personal::{PersonalEvent, PersonalRequest, PersonalResponse},
 };
 
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Packet<T> {
@@ -25,25 +25,49 @@ impl<T> Packet<T> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ClientPacket {
-    Hello { address: String },
+    Hello {
+        address: String,
+        public_key: [u8; 32],
+    },
 
-    Connect { address: String },
+    Authenticate {
+        signature: Vec<u8>,
+    },
+    Connect {
+        address: String,
+    },
 
-    Accept { request_id: Uuid },
+    Accept {
+        request_id: Uuid,
+    },
 
-    Reject { request_id: Uuid },
+    Reject {
+        request_id: Uuid,
+    },
 
-    Data { session_id: Uuid, payload: Vec<u8> },
+    Data {
+        session_id: Uuid,
+        payload: Vec<u8>,
+    },
 
-    Disconnect { session_id: Uuid },
+    Disconnect {
+        session_id: Uuid,
+    },
 
-    Ping { nonce: u64 },
+    Ping {
+        nonce: u64,
+    },
 
-    Personal { request: PersonalRequest },
+    Personal {
+        request: PersonalRequest,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RelayPacket {
+    AuthChallenge {
+        challenge: [u8; 32],
+    },
     Welcome {
         address: String,
         mode: RelayMode,

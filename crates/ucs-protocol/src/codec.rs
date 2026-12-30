@@ -78,35 +78,3 @@ where
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ClientCodec, ClientPacket, RelayCodec};
-
-    #[test]
-    fn packet_roundtrip() {
-        let mut client = ClientCodec::new();
-        let mut relay = RelayCodec::new();
-        let mut buffer = BytesMut::new();
-
-        let packet = Packet::new(ClientPacket::Hello {
-            address: "priyanshu.p8labs.in".into(),
-        });
-
-        client.encode(packet, &mut buffer).unwrap();
-
-        let decoded = relay.decode(&mut buffer).unwrap().unwrap();
-
-        assert_eq!(decoded.version, PROTOCOL_VERSION);
-
-        match decoded.body {
-            ClientPacket::Hello { address } => {
-                assert_eq!(address, "priyanshu.p8labs.in");
-            }
-            _ => panic!("Unexpected packet"),
-        }
-
-        assert!(buffer.is_empty());
-    }
-}

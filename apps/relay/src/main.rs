@@ -7,8 +7,6 @@ mod security;
 mod server;
 mod state;
 
-use std::sync::Arc;
-
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use plugins::{PluginConfig, PluginManager};
