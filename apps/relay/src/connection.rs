@@ -11,7 +11,7 @@ use ucs_storage::IdentityRegistry;
 use uuid::Uuid;
 
 use crate::{
-    personal::{PersonalEventHub, PersonalSubscription},
+    personal::{PersonalService, PersonalSubscription},
     router,
     security::{AccessControl, ClientRole, authentication::authenticate, enforce_identity},
     state::{Client, SharedState},
@@ -26,7 +26,7 @@ struct ConnectionContext {
     state: SharedState,
     access: Arc<AccessControl>,
     role: ClientRole,
-    personal_events: PersonalEventHub,
+    personal_service: PersonalService,
 }
 
 pub async fn handle(
@@ -34,7 +34,7 @@ pub async fn handle(
     state: SharedState,
     access: Arc<AccessControl>,
     identities: IdentityRegistry,
-    personal_events: PersonalEventHub,
+    personal_service: PersonalService,
 ) -> Result<()> {
     let mut transport = Framed::new(stream, RelayCodec::new());
 
@@ -116,7 +116,7 @@ pub async fn handle(
         state: state.clone(),
         access,
         role,
-        personal_events,
+        personal_service,
     };
 
     let result = run_connection(transport, &address, tx, rx, context).await;
@@ -170,9 +170,9 @@ async fn run_connection(
                                     &context.access,
                                     context.role,
                                     request,
-                                    &context.personal_events,
+                                    &context.personal_service,
                                     &mut subscription,
-                                );
+                                ).await;
 
                             outbound_sender.try_send(
                                 RelayPacket::PersonalResponse {

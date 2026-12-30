@@ -78,9 +78,6 @@ impl PluginSupervisor {
 
         Ok(())
     }
-}
-
-impl PluginSupervisor {
     pub async fn start(&mut self, plugin_id: &str) -> RuntimeResult<()> {
         let entry = self
             .plugins
@@ -128,9 +125,6 @@ impl PluginSupervisor {
 
         Ok(())
     }
-}
-
-impl PluginSupervisor {
     pub async fn stop(&mut self, plugin_id: &str) -> RuntimeResult<()> {
         let entry = self
             .plugins
@@ -171,9 +165,6 @@ impl PluginSupervisor {
 
         Ok(())
     }
-}
-
-impl PluginSupervisor {
     pub fn status(&self, plugin_id: &str) -> RuntimeResult<PluginStatus> {
         let entry = self
             .plugins
@@ -219,9 +210,6 @@ impl PluginSupervisor {
             .clone()
             .ok_or(RuntimeError::NotReady)
     }
-}
-
-impl PluginSupervisor {
     pub async fn shutdown_all(&mut self) -> RuntimeResult<()> {
         for entry in self.plugins.values() {
             if let Some(worker) = &entry.worker {

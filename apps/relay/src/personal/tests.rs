@@ -22,10 +22,11 @@ fn request(operation: PersonalOperation) -> PersonalRequest {
     }
 }
 
-#[test]
-fn native_client_cannot_subscribe() {
+#[tokio::test]
+async fn native_client_cannot_subscribe() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
+    // let hub = service.events();
 
     let mut subscription = PersonalSubscription::new();
 
@@ -33,9 +34,10 @@ fn native_client_cannot_subscribe() {
         &access,
         ClientRole::Native,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(
         response.result,
@@ -48,20 +50,20 @@ fn native_client_cannot_subscribe() {
     assert!(!subscription.is_subscribed());
 }
 
-#[test]
-fn public_relay_cannot_subscribe() {
+#[tokio::test]
+async fn public_relay_cannot_subscribe() {
     let access = AccessControl::public();
-    let hub = PersonalEventHub::new();
-
+    let service = PersonalService::new();
     let mut subscription = PersonalSubscription::new();
 
     let response = dispatch(
         &access,
         ClientRole::Native,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(
         response.result,
@@ -73,43 +75,57 @@ fn public_relay_cannot_subscribe() {
 
     assert!(!subscription.is_subscribed());
 }
-
-#[test]
-fn owner_can_subscribe() {
+#[tokio::test]
+async fn owner_can_subscribe() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
-
+    let service = PersonalService::new();
     let mut subscription = PersonalSubscription::new();
+
+    assert!(!subscription.is_subscribed());
 
     let response = dispatch(
         &access,
         ClientRole::Owner,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(response.result, PersonalResult::Subscribed));
 
     assert!(subscription.is_subscribed());
 }
 
-#[test]
-fn owner_can_unsubscribe() {
+#[tokio::test]
+async fn owner_can_unsubscribe() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
-
+    let service = PersonalService::new();
     let mut subscription = PersonalSubscription::new();
 
-    subscription.subscribe(&hub);
+    // Establish an active subscription.
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::SubscribeEvents),
+        &service,
+        &mut subscription,
+    )
+    .await;
 
+    assert!(matches!(response.result, PersonalResult::Subscribed));
+
+    assert!(subscription.is_subscribed());
+
+    // Remove the active subscription.
     let response = dispatch(
         &access,
         ClientRole::Owner,
         request(PersonalOperation::UnsubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(response.result, PersonalResult::Unsubscribed));
 
@@ -158,10 +174,10 @@ fn all_operations() -> Vec<PersonalOperation> {
     ]
 }
 
-#[test]
-fn public_mode_rejects_every_personal_operation() {
+#[tokio::test]
+async fn public_mode_rejects_every_personal_operation() {
     let access = AccessControl::public();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     for role in [ClientRole::Native, ClientRole::Owner] {
         for operation in all_operations() {
@@ -170,7 +186,7 @@ fn public_mode_rejects_every_personal_operation() {
             let request = request(operation);
             let request_id = request.request_id;
 
-            let response = dispatch(&access, role, request, &hub, &mut subscription);
+            let response = dispatch(&access, role, request, &service, &mut subscription).await;
 
             assert_eq!(response.request_id, request_id,);
 
@@ -187,10 +203,10 @@ fn public_mode_rejects_every_personal_operation() {
     }
 }
 
-#[test]
-fn native_client_cannot_execute_personal_operations() {
+#[tokio::test]
+async fn native_client_cannot_execute_personal_operations() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     for operation in all_operations() {
         let mut subscription = PersonalSubscription::new();
@@ -202,9 +218,10 @@ fn native_client_cannot_execute_personal_operations() {
             &access,
             ClientRole::Native,
             request,
-            &hub,
+            &service,
             &mut subscription,
-        );
+        )
+        .await;
 
         assert_eq!(response.request_id, request_id,);
 
@@ -220,10 +237,10 @@ fn native_client_cannot_execute_personal_operations() {
     }
 }
 
-#[test]
-fn owner_can_reach_every_personal_operation() {
+#[tokio::test]
+async fn owner_can_reach_every_personal_operation() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     let mut subscription = PersonalSubscription::new();
 
@@ -231,11 +248,24 @@ fn owner_can_reach_every_personal_operation() {
         let request = request(operation);
         let request_id = request.request_id;
 
-        let response = dispatch(&access, ClientRole::Owner, request, &hub, &mut subscription);
+        let response = dispatch(
+            &access,
+            ClientRole::Owner,
+            request,
+            &service,
+            &mut subscription,
+        )
+        .await;
 
         assert_eq!(response.request_id, request_id,);
 
         match response.result {
+            PersonalResult::Accounts { accounts } => {
+                assert!(accounts.is_empty());
+            }
+            PersonalResult::Plugins { plugins } => {
+                assert!(plugins.is_empty());
+            }
             PersonalResult::Error { code, .. } => {
                 assert_eq!(code, PersonalErrorCode::UnsupportedOperation,);
             }
@@ -254,11 +284,187 @@ fn owner_can_reach_every_personal_operation() {
         }
     }
 }
+#[tokio::test]
+async fn owner_can_list_empty_accounts() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::ListAccounts),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    match response.result {
+        PersonalResult::Accounts { accounts } => {
+            assert!(accounts.is_empty());
+        }
+
+        other => {
+            panic!("Unexpected result: {other:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn owner_can_list_registered_accounts() {
+    let access = personal_access();
+    let service = PersonalService::new();
+    let mut subscription = PersonalSubscription::new();
+
+    let account = service
+        .accounts()
+        .create(
+            "org.ucs.echo",
+            "Personal",
+            vec![ucs_models::Capability::SendText],
+        )
+        .await
+        .unwrap();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request(PersonalOperation::ListAccounts),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    match response.result {
+        PersonalResult::Accounts { accounts } => {
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].id, account.id);
+
+            assert_eq!(accounts[0].display_name, "Personal",);
+        }
+
+        other => {
+            panic!("Unexpected result: {other:?}");
+        }
+    }
+}
+#[tokio::test]
+async fn owner_can_list_plugins_without_manager() {
+    let access = personal_access();
+    let service = PersonalService::new();
+
+    let mut subscription = PersonalSubscription::new();
+
+    let request = request(PersonalOperation::ListPlugins);
+
+    let request_id = request.request_id;
+
+    let response = dispatch(
+        &access,
+        ClientRole::Owner,
+        request,
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert_eq!(response.request_id, request_id,);
+
+    match response.result {
+        PersonalResult::Plugins { plugins } => {
+            assert!(plugins.is_empty());
+        }
+
+        other => {
+            panic!("Unexpected result: {other:?}");
+        }
+    }
+
+    assert!(!subscription.is_subscribed());
+}
+
+#[tokio::test]
+async fn native_client_cannot_list_plugins() {
+    let access = personal_access();
+    let service = PersonalService::new();
+
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Native,
+        request(PersonalOperation::ListPlugins),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::Unauthorized,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn public_relay_cannot_list_plugins() {
+    let access = AccessControl::public();
+    let service = PersonalService::new();
+
+    let mut subscription = PersonalSubscription::new();
+
+    let response = dispatch(
+        &access,
+        ClientRole::Native,
+        request(PersonalOperation::ListPlugins),
+        &service,
+        &mut subscription,
+    )
+    .await;
+
+    assert!(matches!(
+        response.result,
+        PersonalResult::Error {
+            code: PersonalErrorCode::PersonalModeRequired,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn cloned_services_share_event_hub() {
+    let service = PersonalService::new();
+    let cloned = service.clone();
+
+    let mut subscription = PersonalSubscription::new();
+
+    subscription.subscribe(service.events());
+
+    cloned
+        .events()
+        .publish_model(ucs_models::Event::PluginStatusChanged {
+            plugin_id: "org.ucs.echo".to_owned(),
+            running: true,
+        })
+        .unwrap();
+
+    let event = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(matches!(
+        event.event,
+        ucs_protocol::personal::PersonalEventKind::Model(_)
+    ));
+}
 
 #[tokio::test]
 async fn personal_events_are_isolated_to_subscribed_owner() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     let mut owner = PersonalSubscription::new();
     let mut native = PersonalSubscription::new();
@@ -268,9 +474,10 @@ async fn personal_events_are_isolated_to_subscribed_owner() {
         &access,
         ClientRole::Owner,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut owner,
-    );
+    )
+    .await;
 
     assert!(matches!(response.result, PersonalResult::Subscribed));
 
@@ -278,9 +485,10 @@ async fn personal_events_are_isolated_to_subscribed_owner() {
         &access,
         ClientRole::Native,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut native,
-    );
+    )
+    .await;
 
     assert!(matches!(
         response.result,
@@ -290,7 +498,8 @@ async fn personal_events_are_isolated_to_subscribed_owner() {
         }
     ));
 
-    let receivers = hub
+    let receivers = service
+        .events()
         .publish_model(ucs_models::Event::PluginStatusChanged {
             plugin_id: "org.ucs.echo".to_owned(),
             running: true,
@@ -314,10 +523,10 @@ async fn personal_events_are_isolated_to_subscribed_owner() {
     assert!(!inactive.is_subscribed());
 }
 
-#[test]
-fn reconnect_does_not_inherit_subscription() {
+#[tokio::test]
+async fn reconnect_does_not_inherit_subscription() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     {
         let mut original = PersonalSubscription::new();
@@ -326,9 +535,10 @@ fn reconnect_does_not_inherit_subscription() {
             &access,
             ClientRole::Owner,
             request(PersonalOperation::SubscribeEvents),
-            &hub,
+            &service,
             &mut original,
-        );
+        )
+        .await;
 
         assert!(matches!(response.result, PersonalResult::Subscribed));
 
@@ -339,7 +549,8 @@ fn reconnect_does_not_inherit_subscription() {
 
     assert!(!reconnected.is_subscribed());
 
-    let receivers = hub
+    let receivers = service
+        .events()
         .publish_model(ucs_models::Event::PluginStatusChanged {
             plugin_id: "org.ucs.echo".to_owned(),
             running: true,
@@ -352,7 +563,7 @@ fn reconnect_does_not_inherit_subscription() {
 #[tokio::test]
 async fn owner_can_resubscribe_after_event_lag() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     let mut subscription = PersonalSubscription::new();
 
@@ -360,16 +571,19 @@ async fn owner_can_resubscribe_after_event_lag() {
         &access,
         ClientRole::Owner,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     for _ in 0..512 {
-        hub.publish_model(ucs_models::Event::PluginStatusChanged {
-            plugin_id: "org.ucs.echo".to_owned(),
-            running: true,
-        })
-        .unwrap();
+        service
+            .events()
+            .publish_model(ucs_models::Event::PluginStatusChanged {
+                plugin_id: "org.ucs.echo".to_owned(),
+                running: true,
+            })
+            .unwrap();
     }
 
     let event = subscription.recv().await.unwrap();
@@ -385,17 +599,20 @@ async fn owner_can_resubscribe_after_event_lag() {
         &access,
         ClientRole::Owner,
         request(PersonalOperation::SubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(response.result, PersonalResult::Subscribed));
 
-    hub.publish_model(ucs_models::Event::PluginStatusChanged {
-        plugin_id: "org.ucs.echo".to_owned(),
-        running: false,
-    })
-    .unwrap();
+    service
+        .events()
+        .publish_model(ucs_models::Event::PluginStatusChanged {
+            plugin_id: "org.ucs.echo".to_owned(),
+            running: false,
+        })
+        .unwrap();
 
     let event = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.recv())
         .await
@@ -414,22 +631,23 @@ async fn owner_can_resubscribe_after_event_lag() {
     }
 }
 
-#[test]
-fn unauthorized_unsubscribe_does_not_mutate_state() {
+#[tokio::test]
+async fn unauthorized_unsubscribe_does_not_mutate_state() {
     let access = personal_access();
-    let hub = PersonalEventHub::new();
+    let service = PersonalService::new();
 
     let mut subscription = PersonalSubscription::new();
 
-    subscription.subscribe(&hub);
+    subscription.subscribe(service.events());
 
     let response = dispatch(
         &access,
         ClientRole::Native,
         request(PersonalOperation::UnsubscribeEvents),
-        &hub,
+        &service,
         &mut subscription,
-    );
+    )
+    .await;
 
     assert!(matches!(
         response.result,

@@ -1,8 +1,14 @@
+mod accounts;
 mod authorization;
 mod events;
+mod plugins;
+mod service;
 mod subscription;
+#[cfg(test)]
+mod tests;
 
 pub use events::PersonalEventHub;
+pub use service::PersonalService;
 pub use subscription::PersonalSubscription;
 
 use ucs_protocol::personal::{
@@ -11,11 +17,11 @@ use ucs_protocol::personal::{
 
 use crate::security::{AccessControl, ClientRole};
 
-pub fn dispatch(
+pub async fn dispatch(
     access: &AccessControl,
     role: ClientRole,
     request: PersonalRequest,
-    hub: &PersonalEventHub,
+    service: &PersonalService,
     subscription: &mut PersonalSubscription,
 ) -> PersonalResponse {
     if let Err(response) = authorization::authorize_request(access, role, &request) {
@@ -23,8 +29,13 @@ pub fn dispatch(
     }
 
     let result = match request.operation {
+        PersonalOperation::ListPlugins => plugins::list(service).await,
+        PersonalOperation::ListAccounts => {
+            let accounts = service.accounts().list().await;
+            PersonalResult::Accounts { accounts }
+        }
         PersonalOperation::SubscribeEvents => {
-            subscription.subscribe(hub);
+            subscription.subscribe(service.events());
 
             PersonalResult::Subscribed
         }
@@ -46,6 +57,3 @@ pub fn dispatch(
         result,
     }
 }
-
-#[cfg(test)]
-mod tests;
