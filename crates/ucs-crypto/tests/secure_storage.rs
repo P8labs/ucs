@@ -159,7 +159,7 @@ fn truncated_identity_is_rejected() {
 
     assert!(matches!(
         store.load("alice.com", PASSPHRASE),
-        Err(CryptoError::EncryptionFailed)
+        Err(CryptoError::InvalidEncryptedIdentity)
     ));
 }
 
@@ -173,7 +173,7 @@ fn oversized_identity_is_rejected() {
 
     assert!(matches!(
         store.load("alice.com", PASSPHRASE),
-        Err(CryptoError::InvalidIdentity)
+        Err(CryptoError::InvalidEncryptedIdentity)
     ));
 }
 
