@@ -1,12 +1,12 @@
 mod app;
 mod command;
+mod identity;
 
 use anyhow::{Context, Result};
 
 use tokio::io::{self, AsyncBufReadExt, BufReader};
 
 use ucs_client::{Client, ClientConfig, ClientSender};
-use ucs_crypto::IdentityStore;
 use ucs_protocol::RelayPacket;
 
 use app::App;
@@ -25,9 +25,7 @@ async fn main() -> Result<()> {
 
     let relay = args.next().unwrap_or_else(|| DEFAULT_RELAY.to_owned());
 
-    let identity_store = IdentityStore::new()?;
-    let identity = identity_store.load_or_create(&address)?;
-
+    let identity = identity::load_identity(&address)?;
     let address = address.to_ascii_lowercase();
 
     if std::env::var("UCS_PRINT_PUBLIC_KEY").as_deref() == Ok("1") {

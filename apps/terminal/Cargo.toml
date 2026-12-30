@@ -11,3 +11,5 @@ hex.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
+rpassword.workspace = true
+zeroize.workspace = true
