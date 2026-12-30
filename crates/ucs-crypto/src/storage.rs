@@ -15,6 +15,10 @@ mod secure;
 #[cfg(target_os = "linux")]
 mod atomic;
 
+mod format;
+
+pub use format::IdentityFormat;
+
 #[derive(Debug, Clone)]
 pub struct IdentityStore {
     root: PathBuf,
@@ -52,31 +56,20 @@ impl IdentityStore {
 
     #[cfg(target_os = "linux")]
     pub fn load(&self, address: &str) -> CryptoResult<Identity> {
-        let filename = Self::filename(address)?;
+        let bytes = self.read_identity(address)?;
 
-        let directory = secure::open_directory(&self.root)?;
+        match format::detect_format(&bytes[..])? {
+            IdentityFormat::Legacy => {
+                let mut seed = Zeroizing::new([0u8; PRIVATE_KEY_SIZE]);
 
-        let mut file = secure::open_identity(&directory, &filename)?;
+                seed.copy_from_slice(&bytes[..]);
 
-        if file.metadata()?.len() != PRIVATE_KEY_SIZE as u64 {
-            return Err(CryptoError::InvalidIdentity);
+                Ok(Identity::from_bytes(&seed))
+            }
+
+            IdentityFormat::EncryptedV1 => Err(CryptoError::PassphraseRequired),
         }
-
-        let mut bytes = Zeroizing::new([0u8; PRIVATE_KEY_SIZE]);
-
-        file.read_exact(&mut bytes[..])?;
-
-        let mut extra = Zeroizing::new([0u8; 1]);
-
-        if file.read(&mut extra[..])? != 0 {
-            return Err(CryptoError::InvalidIdentity);
-        }
-
-        secure::validate_identity_file(&file)?;
-
-        Ok(Identity::from_bytes(&bytes))
     }
-
     #[cfg(target_os = "linux")]
     pub fn create(&self, address: &str) -> CryptoResult<Identity> {
         let filename = Self::filename(address)?;
@@ -102,6 +95,70 @@ impl IdentityStore {
         Err(CryptoError::UnsupportedPlatform)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn load_encrypted(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
+        use crate::encryption::decrypt_identity;
+
+        let bytes = self.read_identity(address)?;
+
+        match format::detect_format(&bytes[..])? {
+            IdentityFormat::Legacy => Err(CryptoError::LegacyIdentity),
+
+            IdentityFormat::EncryptedV1 => decrypt_identity(&bytes[..], address, passphrase),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn create_encrypted(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
+        use crate::encryption::encrypt_identity;
+
+        let filename = Self::filename(address)?;
+
+        let directory = secure::open_directory(&self.root)?;
+
+        let identity = Identity::generate();
+
+        let encrypted = encrypt_identity(&identity, address, passphrase)?;
+
+        atomic::write_identity(&directory, &filename, &encrypted)?;
+
+        Ok(identity)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn create_encrypted(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
+        Err(CryptoError::UnsupportedPlatform)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn load_encrypted(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
+        Err(CryptoError::UnsupportedPlatform)
+    }
+
+    pub fn load_or_create_encrypted(
+        &self,
+        address: &str,
+        passphrase: &[u8],
+    ) -> CryptoResult<Identity> {
+        match self.load_encrypted(address, passphrase) {
+            Ok(identity) => Ok(identity),
+
+            Err(CryptoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                match self.create_encrypted(address, passphrase) {
+                    Ok(identity) => Ok(identity),
+
+                    Err(CryptoError::IdentityAlreadyExists) => {
+                        self.load_encrypted(address, passphrase)
+                    }
+
+                    Err(error) => Err(error),
+                }
+            }
+
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn load_or_create(&self, address: &str) -> CryptoResult<Identity> {
         match self.load(address) {
             Ok(identity) => Ok(identity),
@@ -118,6 +175,53 @@ impl IdentityStore {
 
             Err(error) => Err(error),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_identity(&self, address: &str) -> CryptoResult<Zeroizing<Vec<u8>>> {
+        use crate::encryption::ENCRYPTED_IDENTITY_SIZE;
+
+        let filename = Self::filename(address)?;
+
+        let directory = secure::open_directory(&self.root)?;
+
+        let mut file = secure::open_identity(&directory, &filename)?;
+
+        let size = file.metadata()?.len();
+
+        if size == 0 || size > ENCRYPTED_IDENTITY_SIZE as u64 {
+            return Err(CryptoError::InvalidIdentity);
+        }
+
+        let mut bytes = Zeroizing::new(vec![0u8; size as usize]);
+
+        file.read_exact(&mut bytes[..])?;
+
+        let mut extra = Zeroizing::new([0u8; 1]);
+
+        if file.read(&mut extra[..])? != 0 {
+            return Err(CryptoError::InvalidIdentity);
+        }
+
+        secure::validate_identity_file(&file)?;
+
+        if file.metadata()?.len() != size {
+            return Err(CryptoError::InvalidIdentity);
+        }
+
+        Ok(bytes)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn format(&self, address: &str) -> CryptoResult<IdentityFormat> {
+        let bytes = self.read_identity(address)?;
+
+        format::detect_format(&bytes[..])
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn format(&self, _address: &str) -> CryptoResult<IdentityFormat> {
+        Err(CryptoError::UnsupportedPlatform)
     }
 }
 

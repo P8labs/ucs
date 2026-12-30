@@ -157,7 +157,7 @@ fn truncated_identity_is_rejected() {
 
     assert!(matches!(
         store.load("alice.com"),
-        Err(CryptoError::InvalidIdentity)
+        Err(CryptoError::UnknownIdentityFormat)
     ));
 }
 
