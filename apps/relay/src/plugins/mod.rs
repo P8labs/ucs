@@ -1,4 +1,6 @@
+mod approvals;
 mod config;
+mod discovery;
 mod manager;
 
 pub mod events;

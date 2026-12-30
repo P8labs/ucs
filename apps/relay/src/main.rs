@@ -74,18 +74,13 @@ async fn main() -> Result<()> {
 
     // Configure the plugin runtime.
     #[cfg(target_os = "linux")]
-    let plugin_manager = {
-        let plugin_config = PluginConfig::from_env()?;
-
-        match (mode, plugin_config) {
-            (RelayMode::Personal, Some(config)) => Some(PluginManager::new(config)?),
-
-            (RelayMode::Public, Some(_)) => {
-                anyhow::bail!("Plugins require UCS_MODE=personal");
-            }
-
-            (_, None) => None,
+    let plugin_manager = match mode {
+        RelayMode::Personal => {
+            let config = PluginConfig::from_env()?;
+            Some(PluginManager::new(config)?)
         }
+
+        RelayMode::Public => None,
     };
 
     // Subscribe before starting plugins.
@@ -94,23 +89,11 @@ async fn main() -> Result<()> {
         .as_ref()
         .map(|manager| manager.subscribe_events());
 
-    // #[cfg(target_os = "linux")]
-    // let plugin_event_task = plugin_manager.as_ref().map(|manager| {
-    //     let receiver = manager.subscribe_events();
-    //     let service = personal_service.clone();
-    //     tokio::spawn(plugins::events::listen(receiver, service))
-    // });
-
     // Start and validate configured plugins.
     #[cfg(target_os = "linux")]
     let plugin_manager = match plugin_manager {
         Some(mut manager) => {
-            let startup_result = async {
-                manager.start_all().await?;
-
-                Ok::<(), anyhow::Error>(())
-            }
-            .await;
+            let startup_result = manager.start_all().await;
 
             if let Err(error) = startup_result {
                 if let Err(cleanup_error) = manager.shutdown().await {

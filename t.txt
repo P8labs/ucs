@@ -1,0 +1,421 @@
+
+// FILE: apps/relay/src/plugins/manager.rs
+use std::{collections::HashMap, time::Duration};
+use anyhow::{Context, Result, bail, ensure};
+use tempfile::TempDir;
+use ucs_models::Capability;
+use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
+use ucs_protocol::personal::{PluginState, PluginSummary};
+use ucs_runtime::{
+connection::PluginConnectionService,
+events::RuntimeEvent,
+manifest::load_plugin,
+security::PluginApproval,
+supervisor::{PluginSupervisor, ProcessState, SupervisorConfig},
+};
+use super::config::PluginConfig;
+const ECHO_PLUGIN_ID: &str = "org.ucs.echo";
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+#[derive(Debug, Clone)]
+struct PluginMetadata {
+name: String,
+version: String,
+}
+pub struct PluginManager {
+supervisor: PluginSupervisor,
+metadata: HashMap<String, PluginMetadata>,
+_runtime_directory: TempDir,
+}
+impl PluginManager {
+pub fn new(config: PluginConfig) -> Result<Self> {
+let runtime_directory = tempfile::Builder::new()
+.prefix("ucs-relay-")
+.tempdir_in("/tmp")
+.context("Unable to create plugin runtime directory")?;
+let supervisor_config = SupervisorConfig::new(
+runtime_directory.path().join("runtime"),
+config.data_directory,
+);
+let mut supervisor = PluginSupervisor::new(supervisor_config);
+let plugin = load_plugin(&config.package_directory)?;
+ensure!(
+plugin.manifest.plugin.id == ECHO_PLUGIN_ID,
+"Only the trusted Echo plugin is supported \
+by this development configuration"
+);
+let plugin_id = plugin.manifest.plugin.id.clone();
+let metadata = PluginMetadata {
+name: plugin.manifest.plugin.name.clone(),
+version: plugin.manifest.plugin.version.clone(),
+};
+let mut approval = PluginApproval::denied(&plugin.manifest);
+approval.capabilities.extend([
+Capability::SendText,
+Capability::ReceiveText,
+Capability::ListConversations,
+]);
+supervisor.register(plugin, approval)?;
+let metadata = HashMap::from([(plugin_id, metadata)]);
+Ok(Self {
+supervisor,
+metadata,
+_runtime_directory: runtime_directory,
+})
+}
+pub async fn start_all(&mut self) -> Result<()> {
+let plugin_ids: Vec<String> = self.metadata.keys().cloned().collect();
+for plugin_id in plugin_ids {
+tracing::info!(
+plugin_id = %plugin_id,
+"Starting plugin"
+);
+if let Err(error) = self.start_plugin(&plugin_id).await {
+if let Err(cleanup_error) = self.shutdown().await {
+tracing::error!(
+error = %cleanup_error,
+"Plugin startup cleanup failed"
+);
+}
+return Err(error);
+}
+}
+Ok(())
+}
+async fn start_plugin(&mut self, plugin_id: &str) -> Result<()> {
+self.supervisor.start(plugin_id).await?;
+let mut status = self.supervisor.subscribe_status(plugin_id)?;
+tokio::time::timeout(STARTUP_TIMEOUT, async {
+loop {
+let current = status.borrow_and_update().clone();
+match current.state {
+ProcessState::Running => {
+tracing::info!(
+plugin_id = %plugin_id,
+pid = ?current.pid,
+"Plugin ready"
+);
+return Ok(());
+}
+ProcessState::Failed => {
+bail!("Plugin {} failed: {:?}", plugin_id, current.last_error,);
+}
+ProcessState::Stopped => {
+bail!("Plugin {} stopped during startup", plugin_id,);
+}
+_ => {}
+}
+status.changed().await?;
+}
+})
+.await
+.context("Plugin startup timed out")?
+}
+pub async fn shutdown(&mut self) -> Result<()> {
+tracing::info!("Shutting down plugin runtime");
+self.supervisor.shutdown_all().await?;
+tracing::info!("Plugin runtime stopped");
+Ok(())
+}
+pub fn accepts_event(&self, event: &RuntimeEvent) -> bool {
+self.supervisor
+.connection(&event.plugin_id)
+.is_ok_and(|connection| connection.accepts_events_from(event.instance_id))
+}
+pub fn list(&self) -> Vec<PluginSummary> {
+let mut plugins = Vec::new();
+for status in self.supervisor.list() {
+let Some(metadata) = self.metadata.get(&status.plugin_id) else {
+continue;
+};
+let capabilities = self
+.supervisor
+.connection(&status.plugin_id)
+.map(|connection| {
+connection
+.effective_capabilities()
+.into_iter()
+.collect::<Vec<_>>()
+})
+.unwrap_or_default();
+plugins.push(PluginSummary {
+id: status.plugin_id,
+name: metadata.name.clone(),
+version: metadata.version.clone(),
+state: map_state(status.state),
+capabilities,
+});
+}
+plugins.sort_by(|a, b| a.id.cmp(&b.id));
+plugins
+}
+pub fn connection(&self, plugin_id: &str) -> Result<PluginConnectionService> {
+Ok(self.supervisor.connection(plugin_id)?)
+}
+pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
+self.supervisor.subscribe_events()
+}
+}
+impl PluginManager {
+pub async fn check_health(&self, plugin_id: &str) -> Result<()> {
+let connection = self.connection(plugin_id)?;
+let response = connection
+.send_command(Command::Health(HealthRequest {}))
+.await?;
+let Response::Health(health) = response else {
+bail!("Unexpected health response");
+};
+ensure!(health.healthy, "Plugin reported unhealthy status");
+tracing::info!(
+plugin_id = %plugin_id,
+uptime_seconds = health.uptime_seconds,
+"Plugin health check passed"
+);
+Ok(())
+}
+pub fn plugin_ids(&self) -> Vec<String> {
+let mut ids: Vec<_> = self.metadata.keys().cloned().collect();
+ids.sort();
+ids
+}
+pub fn subscribe_connection(
+&self,
+plugin_id: &str,
+) -> Result<tokio::sync::watch::Receiver<Option<PluginConnectionService>>> {
+Ok(self.supervisor.subscribe_connection(plugin_id)?)
+}
+}
+fn map_state(state: ProcessState) -> PluginState {
+match state {
+ProcessState::Starting => PluginState::Starting,
+ProcessState::Running => PluginState::Running,
+ProcessState::Stopping => PluginState::Stopping,
+ProcessState::Stopped => PluginState::Stopped,
+ProcessState::Failed => PluginState::Failed,
+ProcessState::Backoff => PluginState::Backoff,
+}
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn maps_starting_state() {
+assert_eq!(map_state(ProcessState::Starting), PluginState::Starting,);
+}
+#[test]
+fn maps_running_state() {
+assert_eq!(map_state(ProcessState::Running), PluginState::Running,);
+}
+#[test]
+fn maps_stopping_state() {
+assert_eq!(map_state(ProcessState::Stopping), PluginState::Stopping,);
+}
+#[test]
+fn maps_stopped_state() {
+assert_eq!(map_state(ProcessState::Stopped), PluginState::Stopped,);
+}
+#[test]
+fn maps_failed_state() {
+assert_eq!(map_state(ProcessState::Failed), PluginState::Failed,);
+}
+#[test]
+fn maps_backoff_state() {
+assert_eq!(map_state(ProcessState::Backoff), PluginState::Backoff,);
+}
+}
+
+// FILE: apps/relay/src/plugins/mod.rs
+mod config;
+mod manager;
+pub mod events;
+pub mod monitor;
+pub use config::PluginConfig;
+pub use manager::PluginManager;
+
+// FILE: apps/relay/src/main.rs
+mod config;
+mod connection;
+mod personal;
+mod router;
+mod security;
+mod server;
+mod state;
+mod storage;
+#[cfg(target_os = "linux")]
+mod plugins;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use tokio::sync::RwLock;
+#[cfg(target_os = "linux")]
+use plugins::{PluginConfig, PluginManager};
+use anyhow::Result;
+use ucs_protocol::RelayMode;
+use crate::{config::RelayConfig, personal::PersonalService, storage::RelayStorage};
+#[tokio::main]
+async fn main() -> Result<()> {
+tracing_subscriber::fmt().with_target(false).init();
+// Explicit storage initialization.
+if std::env::args().skip(1).any(|arg| arg == "--init-storage") {
+#[cfg(target_os = "linux")]
+{
+let directory = storage::path::data_path()?;
+storage::unlock::initialize(&directory).await?;
+return Ok(());
+}
+#[cfg(not(target_os = "linux"))]
+anyhow::bail!("Secure storage initialization requires Linux");
+}
+let config = RelayConfig::from_env()?;
+let mode = config.access.mode();
+#[cfg(not(target_os = "linux"))]
+if mode == RelayMode::Personal {
+anyhow::bail!("Personal mode currently requires Linux");
+}
+// Open storage and load persistent identities.
+let storage = RelayStorage::open(mode).await?;
+let identities = storage.identities().clone();
+// Load persistent accounts before starting plugins.
+#[cfg(target_os = "linux")]
+let mut personal_service = match mode {
+RelayMode::Personal => {
+let repository = storage
+.account_repository()
+.ok_or_else(|| anyhow::anyhow!("Personal storage repository unavailable"))?;
+PersonalService::persistent(repository).await?
+}
+RelayMode::Public => PersonalService::new(),
+};
+#[cfg(not(target_os = "linux"))]
+let personal_service = PersonalService::new();
+// Configure the plugin runtime.
+#[cfg(target_os = "linux")]
+let plugin_manager = {
+let plugin_config = PluginConfig::from_env()?;
+match (mode, plugin_config) {
+(RelayMode::Personal, Some(config)) => Some(PluginManager::new(config)?),
+(RelayMode::Public, Some(_)) => {
+anyhow::bail!("Plugins require UCS_MODE=personal");
+}
+(_, None) => None,
+}
+};
+// Subscribe before starting plugins.
+#[cfg(target_os = "linux")]
+let plugin_event_receiver = plugin_manager
+.as_ref()
+.map(|manager| manager.subscribe_events());
+// #[cfg(target_os = "linux")]
+// let plugin_event_task = plugin_manager.as_ref().map(|manager| {
+//     let receiver = manager.subscribe_events();
+//     let service = personal_service.clone();
+//     tokio::spawn(plugins::events::listen(receiver, service))
+// });
+// Start and validate configured plugins.
+#[cfg(target_os = "linux")]
+let plugin_manager = match plugin_manager {
+Some(mut manager) => {
+let startup_result = async {
+manager.start_all().await?;
+Ok::<(), anyhow::Error>(())
+}
+.await;
+if let Err(error) = startup_result {
+if let Err(cleanup_error) = manager.shutdown().await {
+tracing::error!(
+error = %cleanup_error,
+"Plugin cleanup failed"
+);
+}
+storage.close().await;
+return Err(error);
+}
+for plugin in manager.list() {
+tracing::info!(
+plugin_id = %plugin.id,
+name = %plugin.name,
+version = %plugin.version,
+state = ?plugin.state,
+capabilities = ?plugin.capabilities,
+"Registered plugin"
+);
+}
+Some(Arc::new(RwLock::new(manager)))
+}
+None => None,
+};
+// Attach plugins to the EXISTING persistent service.
+#[cfg(target_os = "linux")]
+if let Some(manager) = &plugin_manager {
+personal_service.attach_plugins(Arc::clone(manager));
+}
+// Start processing authenticated plugin events.
+#[cfg(target_os = "linux")]
+let plugin_event_task = plugin_event_receiver.map(|receiver| {
+let service = personal_service.clone();
+tokio::spawn(plugins::events::listen(receiver, service))
+});
+// Monitor plugin connections and recover accounts.
+#[cfg(target_os = "linux")]
+let plugin_monitor_task = plugin_manager.as_ref().map(|_| {
+let service = personal_service.clone();
+tokio::spawn(plugins::monitor::run(service))
+});
+// Run the relay until failure or shutdown.
+let server_result: Result<()> = tokio::select! {
+result = server::run(
+config,
+identities,
+personal_service,
+) => {
+result
+}
+signal = tokio::signal::ctrl_c() => {
+match signal {
+Ok(()) => {
+tracing::info!(
+"Relay shutdown requested"
+);
+Ok(())
+}
+Err(error) => Err(error.into()),
+}
+}
+};
+// Stop account recovery before plugin shutdown.
+#[cfg(target_os = "linux")]
+if let Some(task) = plugin_monitor_task {
+task.abort();
+let _ = task.await;
+}
+// Shut down plugin processes.
+#[cfg(target_os = "linux")]
+let plugin_shutdown_result = match &plugin_manager {
+Some(manager) => {
+let mut manager = manager.write().await;
+manager.shutdown().await
+}
+None => Ok(()),
+};
+// Stop the plugin event listener.
+#[cfg(target_os = "linux")]
+if let Some(task) = plugin_event_task {
+task.abort();
+let _ = task.await;
+}
+// Close persistent storage last.
+storage.close().await;
+#[cfg(target_os = "linux")]
+if let Err(error) = &plugin_shutdown_result {
+tracing::error!(
+%error,
+"Plugin shutdown failed"
+);
+}
+server_result?;
+#[cfg(target_os = "linux")]
+plugin_shutdown_result?;
+tracing::info!("UCS relay stopped");
+Ok(())
+}
+
+// FILE: crates/ucs-runtime/src/security/approval.rs

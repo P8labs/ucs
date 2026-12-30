@@ -4,22 +4,17 @@ use anyhow::{Context, Result, bail, ensure};
 
 use tempfile::TempDir;
 
-use ucs_models::Capability;
-
 use ucs_plugin_protocol::v1::{HealthRequest, host_command::Command, plugin_response::Response};
 use ucs_protocol::personal::{PluginState, PluginSummary};
 
 use ucs_runtime::{
     connection::PluginConnectionService,
     events::RuntimeEvent,
-    manifest::load_plugin,
-    security::PluginApproval,
     supervisor::{PluginSupervisor, ProcessState, SupervisorConfig},
 };
 
-use super::config::PluginConfig;
+use super::{approvals::ApprovalStore, config::PluginConfig, discovery::discover};
 
-const ECHO_PLUGIN_ID: &str = "org.ucs.echo";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -30,53 +25,71 @@ struct PluginMetadata {
 
 pub struct PluginManager {
     supervisor: PluginSupervisor,
-
     metadata: HashMap<String, PluginMetadata>,
-
     _runtime_directory: TempDir,
 }
 
 impl PluginManager {
     pub fn new(config: PluginConfig) -> Result<Self> {
+        let packages = discover(&config.packages_directory)?;
+
+        let approvals = ApprovalStore::load(&config.approvals_file)?;
+
+        // Resolve existing path prefixes to catch directory
+        // aliases before the runtime creates writable data.
+        let packages_root = resolve_directory(&config.packages_directory)?;
+
+        let data_root = resolve_directory(&config.data_directory)?;
+
+        ensure!(
+            !packages_root.starts_with(&data_root) && !data_root.starts_with(&packages_root),
+            "Plugin package and data directories overlap"
+        );
+
         let runtime_directory = tempfile::Builder::new()
             .prefix("ucs-relay-")
             .tempdir_in("/tmp")
             .context("Unable to create plugin runtime directory")?;
 
-        let supervisor_config = SupervisorConfig::new(
-            runtime_directory.path().join("runtime"),
-            config.data_directory,
-        );
+        let supervisor_config =
+            SupervisorConfig::new(runtime_directory.path().join("runtime"), data_root);
 
         let mut supervisor = PluginSupervisor::new(supervisor_config);
 
-        let plugin = load_plugin(&config.package_directory)?;
+        let mut metadata = HashMap::new();
 
-        ensure!(
-            plugin.manifest.plugin.id == ECHO_PLUGIN_ID,
-            "Only the trusted Echo plugin is supported \
-             by this development configuration"
+        for plugin in packages {
+            let plugin_id = plugin.manifest.plugin.id.clone();
+
+            let Some(approval) = approvals.approval_for(&plugin)? else {
+                tracing::info!(
+                    %plugin_id,
+                    "Skipping unapproved or disabled plugin"
+                );
+
+                continue;
+            };
+
+            let plugin_metadata = PluginMetadata {
+                name: plugin.manifest.plugin.name.clone(),
+
+                version: plugin.manifest.plugin.version.clone(),
+            };
+
+            supervisor.register(plugin, approval)?;
+
+            metadata.insert(plugin_id.clone(), plugin_metadata);
+
+            tracing::info!(
+                %plugin_id,
+                "Approved plugin registered"
+            );
+        }
+
+        tracing::info!(
+            registered_plugins = metadata.len(),
+            "Plugin discovery completed"
         );
-
-        let plugin_id = plugin.manifest.plugin.id.clone();
-
-        let metadata = PluginMetadata {
-            name: plugin.manifest.plugin.name.clone(),
-
-            version: plugin.manifest.plugin.version.clone(),
-        };
-
-        let mut approval = PluginApproval::denied(&plugin.manifest);
-
-        approval.capabilities.extend([
-            Capability::SendText,
-            Capability::ReceiveText,
-            Capability::ListConversations,
-        ]);
-
-        supervisor.register(plugin, approval)?;
-
-        let metadata = HashMap::from([(plugin_id, metadata)]);
 
         Ok(Self {
             supervisor,
@@ -86,15 +99,22 @@ impl PluginManager {
     }
 
     pub async fn start_all(&mut self) -> Result<()> {
-        let plugin_ids: Vec<String> = self.metadata.keys().cloned().collect();
-
-        for plugin_id in plugin_ids {
+        for plugin_id in self.plugin_ids() {
             tracing::info!(
-                plugin_id = %plugin_id,
+                %plugin_id,
                 "Starting plugin"
             );
 
-            if let Err(error) = self.start_plugin(&plugin_id).await {
+            let result = async {
+                self.start_plugin(&plugin_id).await?;
+
+                self.check_health(&plugin_id).await?;
+
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+
+            if let Err(error) = result {
                 if let Err(cleanup_error) = self.shutdown().await {
                     tracing::error!(
                         error = %cleanup_error,
@@ -108,7 +128,6 @@ impl PluginManager {
 
         Ok(())
     }
-
     async fn start_plugin(&mut self, plugin_id: &str) -> Result<()> {
         self.supervisor.start(plugin_id).await?;
 
@@ -261,6 +280,33 @@ fn map_state(state: ProcessState) -> PluginState {
         ProcessState::Failed => PluginState::Failed,
 
         ProcessState::Backoff => PluginState::Backoff,
+    }
+}
+
+fn resolve_directory(path: &std::path::Path) -> Result<std::path::PathBuf> {
+    use std::{io::ErrorKind, path::Component};
+
+    ensure!(path.is_absolute(), "Plugin directory must be absolute");
+
+    ensure!(
+        !path
+            .components()
+            .any(|component| { matches!(component, Component::ParentDir) }),
+        "Parent directory components are not allowed"
+    );
+
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let parent = path.parent().context("Invalid plugin directory")?;
+
+            let name = path.file_name().context("Invalid directory name")?;
+
+            Ok(resolve_directory(parent)?.join(name))
+        }
+
+        Err(error) => Err(error.into()),
     }
 }
 
