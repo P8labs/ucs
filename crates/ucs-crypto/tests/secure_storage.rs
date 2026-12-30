@@ -9,6 +9,8 @@ use tempfile::TempDir;
 
 use ucs_crypto::{CryptoError, IdentityStore};
 
+const PASSPHRASE: &[u8] = b"ucs-storage-test-passphrase";
+
 fn setup() -> (TempDir, IdentityStore) {
     let temporary = tempfile::tempdir().unwrap();
 
@@ -21,9 +23,9 @@ fn setup() -> (TempDir, IdentityStore) {
 fn identity_is_created_and_restored() {
     let (_temporary, store) = setup();
 
-    let first = store.load_or_create("alice.com").unwrap();
+    let first = store.load_or_create("alice.com", PASSPHRASE).unwrap();
 
-    let second = store.load_or_create("alice.com").unwrap();
+    let second = store.load_or_create("alice.com", PASSPHRASE).unwrap();
 
     assert_eq!(first.public_key(), second.public_key(),);
 }
@@ -41,7 +43,7 @@ fn directory_permissions_are_restricted() {
 fn identity_permissions_are_restricted() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     let metadata = fs::metadata(store.root().join("alice.com.key")).unwrap();
 
@@ -55,7 +57,7 @@ fn unsafe_directory_permissions_are_rejected() {
     fs::set_permissions(store.root(), fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(matches!(
-        store.load("alice.com"),
+        store.load("alice.com", PASSPHRASE),
         Err(CryptoError::InvalidFilePermissions)
     ));
 }
@@ -64,14 +66,14 @@ fn unsafe_directory_permissions_are_rejected() {
 fn unsafe_file_permissions_are_rejected() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(matches!(
-        store.load("alice.com"),
+        store.load("alice.com", PASSPHRASE),
         Err(CryptoError::InvalidFilePermissions)
     ));
 }
@@ -80,7 +82,7 @@ fn unsafe_file_permissions_are_rejected() {
 fn symbolic_link_identity_is_rejected() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     symlink(
         store.root().join("alice.com.key"),
@@ -88,7 +90,7 @@ fn symbolic_link_identity_is_rejected() {
     )
     .unwrap();
 
-    assert!(store.load("bob.com").is_err());
+    assert!(store.load("bob.com", PASSPHRASE).is_err());
 }
 
 #[test]
@@ -110,7 +112,7 @@ fn dangling_symbolic_link_is_not_replaced() {
 
     symlink("missing.key", &path).unwrap();
 
-    assert!(store.load_or_create("alice.com").is_err());
+    assert!(store.load_or_create("alice.com", PASSPHRASE).is_err());
 
     assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
 }
@@ -119,7 +121,7 @@ fn dangling_symbolic_link_is_not_replaced() {
 fn hard_link_identity_is_rejected() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     fs::hard_link(
         store.root().join("alice.com.key"),
@@ -128,12 +130,12 @@ fn hard_link_identity_is_rejected() {
     .unwrap();
 
     assert!(matches!(
-        store.load("alice.com"),
+        store.load("alice.com", PASSPHRASE),
         Err(CryptoError::InvalidLinkCount)
     ));
 
     assert!(matches!(
-        store.load("bob.com"),
+        store.load("bob.com", PASSPHRASE),
         Err(CryptoError::InvalidLinkCount)
     ));
 }
@@ -144,20 +146,20 @@ fn directory_cannot_be_used_as_identity() {
 
     fs::create_dir(store.root().join("alice.com.key")).unwrap();
 
-    assert!(store.load("alice.com").is_err());
+    assert!(store.load("alice.com", PASSPHRASE).is_err());
 }
 
 #[test]
 fn truncated_identity_is_rejected() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     fs::write(store.root().join("alice.com.key"), [0u8; 16]).unwrap();
 
     assert!(matches!(
-        store.load("alice.com"),
-        Err(CryptoError::UnknownIdentityFormat)
+        store.load("alice.com", PASSPHRASE),
+        Err(CryptoError::EncryptionFailed)
     ));
 }
 
@@ -165,12 +167,12 @@ fn truncated_identity_is_rejected() {
 fn oversized_identity_is_rejected() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     fs::write(store.root().join("alice.com.key"), [0u8; 4096]).unwrap();
 
     assert!(matches!(
-        store.load("alice.com"),
+        store.load("alice.com", PASSPHRASE),
         Err(CryptoError::InvalidIdentity)
     ));
 }
@@ -179,11 +181,11 @@ fn oversized_identity_is_rejected() {
 fn existing_identity_cannot_be_overwritten() {
     let (_temporary, store) = setup();
 
-    let original = store.create("alice.com").unwrap();
+    let original = store.create("alice.com", PASSPHRASE).unwrap();
 
-    assert!(store.create("alice.com").is_err());
+    assert!(store.create("alice.com", PASSPHRASE).is_err());
 
-    let restored = store.load("alice.com").unwrap();
+    let restored = store.load("alice.com", PASSPHRASE).unwrap();
 
     assert_eq!(original.public_key(), restored.public_key(),);
 }
@@ -203,7 +205,7 @@ fn invalid_addresses_are_rejected() {
         "alice-.com",
     ] {
         assert!(matches!(
-            store.load_or_create(address),
+            store.load_or_create(address, PASSPHRASE),
             Err(CryptoError::InvalidAddress)
         ));
     }
@@ -213,7 +215,7 @@ fn invalid_addresses_are_rejected() {
 fn corrupted_identity_is_not_replaced() {
     let (_temporary, store) = setup();
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
@@ -221,7 +223,7 @@ fn corrupted_identity_is_not_replaced() {
 
     fs::write(&path, corrupted).unwrap();
 
-    assert!(store.load_or_create("alice.com").is_err());
+    assert!(store.load_or_create("alice.com", PASSPHRASE).is_err());
 
     assert_eq!(fs::read(path).unwrap(), corrupted,);
 }
@@ -239,5 +241,5 @@ fn named_pipe_identity_is_rejected() {
 
     assert!(status.success());
 
-    assert!(store.load("alice.com").is_err());
+    assert!(store.load("alice.com", PASSPHRASE).is_err());
 }

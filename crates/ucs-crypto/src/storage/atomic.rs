@@ -117,6 +117,8 @@ mod tests {
 
     use std::fs;
 
+    const PASSPHRASE: &[u8] = b"ucs-storage-test-passphrase";
+
     #[test]
     fn unpublished_identity_is_removed_on_drop() {
         let temporary = tempfile::tempdir().unwrap();
@@ -172,10 +174,10 @@ mod tests {
 
         assert!(!root.join("alice.com.key").exists());
 
-        let identity = store.load_or_create("alice.com").unwrap();
+        let identity = store.load_or_create("alice.com", PASSPHRASE).unwrap();
 
         assert_eq!(
-            store.load("alice.com").unwrap().public_key(),
+            store.load("alice.com", PASSPHRASE).unwrap().public_key(),
             identity.public_key(),
         );
 

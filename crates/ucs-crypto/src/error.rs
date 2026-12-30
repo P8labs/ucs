@@ -3,15 +3,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
-    #[error("Identity requires a passphrase")]
-    PassphraseRequired,
-
-    #[error("Identity uses the legacy unencrypted format")]
-    LegacyIdentity,
-
-    #[error("Unrecognized identity storage format")]
-    UnknownIdentityFormat,
-
     #[error("Invalid encrypted identity format")]
     InvalidEncryptedIdentity,
 

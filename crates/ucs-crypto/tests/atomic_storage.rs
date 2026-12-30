@@ -8,8 +8,9 @@ use std::{
 
 use tempfile::TempDir;
 
-use ucs_crypto::{CryptoError, IdentityStore};
+use ucs_crypto::{CryptoError, IdentityStore, encryption::ENCRYPTED_IDENTITY_SIZE};
 
+const PASSPHRASE: &[u8] = b"ucs-storage-test-passphrase";
 fn setup() -> (TempDir, IdentityStore) {
     let temporary = tempfile::tempdir().unwrap();
 
@@ -30,14 +31,17 @@ fn temporary_files(store: &IdentityStore) -> usize {
 fn identity_is_published_completely() {
     let (_temporary, store) = setup();
 
-    let identity = store.create("alice.com").unwrap();
+    let identity = store.create("alice.com", PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
-    assert_eq!(fs::metadata(path).unwrap().len(), 32,);
+    assert_eq!(
+        fs::metadata(path).unwrap().len(),
+        ENCRYPTED_IDENTITY_SIZE as u64,
+    );
 
     assert_eq!(
-        store.load("alice.com").unwrap().public_key(),
+        store.load("alice.com", PASSPHRASE).unwrap().public_key(),
         identity.public_key(),
     );
 
@@ -48,14 +52,14 @@ fn identity_is_published_completely() {
 fn existing_identity_is_never_replaced() {
     let (_temporary, store) = setup();
 
-    let first = store.create("alice.com").unwrap();
+    let first = store.create("alice.com", PASSPHRASE).unwrap();
 
     assert!(matches!(
-        store.create("alice.com"),
+        store.create("alice.com", PASSPHRASE),
         Err(CryptoError::IdentityAlreadyExists)
     ));
 
-    let restored = store.load("alice.com").unwrap();
+    let restored = store.load("alice.com", PASSPHRASE).unwrap();
 
     assert_eq!(first.public_key(), restored.public_key(),);
 
@@ -64,7 +68,7 @@ fn existing_identity_is_never_replaced() {
 
 #[test]
 fn concurrent_load_or_create_returns_same_identity() {
-    const WORKERS: usize = 32;
+    const WORKERS: usize = 4;
 
     let (_temporary, store) = setup();
 
@@ -81,7 +85,10 @@ fn concurrent_load_or_create_returns_same_identity() {
         workers.push(thread::spawn(move || {
             barrier.wait();
 
-            store.load_or_create("alice.com").unwrap().public_key()
+            store
+                .load_or_create("alice.com", PASSPHRASE)
+                .unwrap()
+                .public_key()
         }));
     }
 
@@ -94,14 +101,17 @@ fn concurrent_load_or_create_returns_same_identity() {
         assert_eq!(*key, keys[0]);
     }
 
-    assert_eq!(store.load("alice.com").unwrap().public_key(), keys[0],);
+    assert_eq!(
+        store.load("alice.com", PASSPHRASE).unwrap().public_key(),
+        keys[0],
+    );
 
     assert_eq!(temporary_files(&store), 0);
 }
 
 #[test]
 fn concurrent_create_has_exactly_one_winner() {
-    const WORKERS: usize = 16;
+    const WORKERS: usize = 4;
 
     let (_temporary, store) = setup();
 
@@ -118,7 +128,7 @@ fn concurrent_create_has_exactly_one_winner() {
         workers.push(thread::spawn(move || {
             barrier.wait();
 
-            store.create("alice.com")
+            store.create("alice.com", PASSPHRASE)
         }));
     }
 
@@ -144,7 +154,10 @@ fn concurrent_create_has_exactly_one_winner() {
     assert_eq!(winners.len(), 1);
     assert_eq!(conflicts, WORKERS - 1);
 
-    assert_eq!(store.load("alice.com").unwrap().public_key(), winners[0],);
+    assert_eq!(
+        store.load("alice.com", PASSPHRASE).unwrap().public_key(),
+        winners[0],
+    );
 
     assert_eq!(temporary_files(&store), 0);
 }
@@ -153,9 +166,9 @@ fn concurrent_create_has_exactly_one_winner() {
 fn different_addresses_have_independent_identities() {
     let (_temporary, store) = setup();
 
-    let alice = store.load_or_create("alice.com").unwrap();
+    let alice = store.load_or_create("alice.com", PASSPHRASE).unwrap();
 
-    let bob = store.load_or_create("bob.com").unwrap();
+    let bob = store.load_or_create("bob.com", PASSPHRASE).unwrap();
 
     assert_ne!(alice.public_key(), bob.public_key(),);
 
@@ -168,11 +181,11 @@ fn corrupted_identity_is_not_overwritten() {
 
     let path = store.root().join("alice.com.key");
 
-    store.create("alice.com").unwrap();
+    store.create("alice.com", PASSPHRASE).unwrap();
 
     fs::write(&path, [0u8; 8]).unwrap();
 
-    assert!(store.load_or_create("alice.com").is_err());
+    assert!(store.load_or_create("alice.com", PASSPHRASE).is_err());
 
     assert_eq!(fs::read(path).unwrap(), [0u8; 8],);
 

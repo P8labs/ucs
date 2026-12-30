@@ -73,4 +73,10 @@ ucs-plugin-protocol = { path = "crates/ucs-plugin-protocol" }
 
 
 
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 

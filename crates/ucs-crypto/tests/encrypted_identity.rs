@@ -2,7 +2,6 @@ use ucs_crypto::{
     CryptoError, Identity,
     encryption::{
         ENCRYPTED_IDENTITY_SIZE, MAX_PASSPHRASE_SIZE, decrypt_identity, encrypt_identity,
-        is_encrypted_identity,
     },
 };
 
@@ -19,19 +18,6 @@ fn encryption_preserves_identity() {
     let restored = decrypt_identity(&encrypted, ADDRESS, PASSPHRASE).unwrap();
 
     assert_eq!(original.public_key(), restored.public_key(),);
-}
-
-#[test]
-fn encrypted_identity_has_expected_size() {
-    let identity = Identity::generate();
-
-    let encrypted = encrypt_identity(&identity, ADDRESS, PASSPHRASE).unwrap();
-
-    assert_eq!(encrypted.len(), ENCRYPTED_IDENTITY_SIZE,);
-
-    assert_eq!(encrypted.len(), 97);
-
-    assert!(is_encrypted_identity(&encrypted));
 }
 
 #[test]

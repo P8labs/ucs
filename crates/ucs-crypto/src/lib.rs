@@ -6,4 +6,4 @@ pub mod storage;
 
 pub use error::{CryptoError, CryptoResult};
 pub use identity::Identity;
-pub use storage::{IdentityFormat, IdentityStore};
+pub use storage::IdentityStore;

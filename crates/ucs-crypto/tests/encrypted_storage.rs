@@ -9,7 +9,7 @@ use std::{
 
 use tempfile::TempDir;
 
-use ucs_crypto::{CryptoError, IdentityFormat, IdentityStore, encryption::ENCRYPTED_IDENTITY_SIZE};
+use ucs_crypto::{CryptoError, IdentityStore, encryption::ENCRYPTED_IDENTITY_SIZE};
 
 const ADDRESS: &str = "alice.com";
 
@@ -27,9 +27,9 @@ fn setup() -> (TempDir, IdentityStore) {
 fn encrypted_identity_can_be_created_and_loaded() {
     let (_temporary, store) = setup();
 
-    let original = store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    let original = store.create(ADDRESS, PASSPHRASE).unwrap();
 
-    let restored = store.load_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    let restored = store.load(ADDRESS, PASSPHRASE).unwrap();
 
     assert_eq!(original.public_key(), restored.public_key(),);
 }
@@ -38,7 +38,7 @@ fn encrypted_identity_can_be_created_and_loaded() {
 fn encrypted_identity_has_correct_size() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     let metadata = fs::metadata(store.root().join("alice.com.key")).unwrap();
 
@@ -49,7 +49,7 @@ fn encrypted_identity_has_correct_size() {
 fn encrypted_identity_has_secure_permissions() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     let metadata = fs::metadata(store.root().join("alice.com.key")).unwrap();
 
@@ -59,69 +59,24 @@ fn encrypted_identity_has_secure_permissions() {
 }
 
 #[test]
-fn legacy_format_is_detected() {
-    let (_temporary, store) = setup();
-
-    store.create(ADDRESS).unwrap();
-
-    assert_eq!(store.format(ADDRESS).unwrap(), IdentityFormat::Legacy,);
-}
-
-#[test]
-fn encrypted_format_is_detected() {
-    let (_temporary, store) = setup();
-
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
-
-    assert_eq!(store.format(ADDRESS).unwrap(), IdentityFormat::EncryptedV1,);
-}
-
-#[test]
-fn encrypted_identity_requires_passphrase() {
-    let (_temporary, store) = setup();
-
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
-
-    assert!(matches!(
-        store.load(ADDRESS),
-        Err(CryptoError::PassphraseRequired)
-    ));
-}
-
-#[test]
-fn encrypted_api_rejects_legacy_identity() {
-    let (_temporary, store) = setup();
-
-    store.create(ADDRESS).unwrap();
-
-    assert!(matches!(
-        store.load_encrypted(ADDRESS, PASSPHRASE,),
-        Err(CryptoError::LegacyIdentity)
-    ));
-}
-
-#[test]
 fn wrong_passphrase_does_not_replace_identity() {
     let (_temporary, store) = setup();
 
-    let original = store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    let original = store.create(ADDRESS, PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
     let before = fs::read(&path).unwrap();
 
     assert!(matches!(
-        store.load_or_create_encrypted(ADDRESS, b"wrong-passphrase",),
+        store.load_or_create(ADDRESS, b"wrong-passphrase",),
         Err(CryptoError::DecryptionFailed)
     ));
 
     assert_eq!(fs::read(&path).unwrap(), before,);
 
     assert_eq!(
-        store
-            .load_encrypted(ADDRESS, PASSPHRASE)
-            .unwrap()
-            .public_key(),
+        store.load(ADDRESS, PASSPHRASE).unwrap().public_key(),
         original.public_key(),
     );
 }
@@ -130,55 +85,26 @@ fn wrong_passphrase_does_not_replace_identity() {
 fn encrypted_identity_cannot_be_overwritten() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     assert!(matches!(
-        store.create_encrypted(ADDRESS, b"another-passphrase",),
+        store.create(ADDRESS, b"another-passphrase",),
         Err(CryptoError::IdentityAlreadyExists)
     ));
-}
-
-#[test]
-fn legacy_creation_cannot_overwrite_encrypted_key() {
-    let (_temporary, store) = setup();
-
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
-
-    assert!(matches!(
-        store.create(ADDRESS),
-        Err(CryptoError::IdentityAlreadyExists)
-    ));
-}
-
-#[test]
-fn encrypted_creation_cannot_overwrite_legacy_key() {
-    let (_temporary, store) = setup();
-
-    let original = store.create(ADDRESS).unwrap();
-
-    assert!(matches!(
-        store.create_encrypted(ADDRESS, PASSPHRASE,),
-        Err(CryptoError::IdentityAlreadyExists)
-    ));
-
-    assert_eq!(
-        store.load(ADDRESS).unwrap().public_key(),
-        original.public_key(),
-    );
 }
 
 #[test]
 fn encrypted_identity_rejects_unsafe_permissions() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
     fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(matches!(
-        store.load_encrypted(ADDRESS, PASSPHRASE,),
+        store.load(ADDRESS, PASSPHRASE,),
         Err(CryptoError::InvalidFilePermissions)
     ));
 }
@@ -187,7 +113,7 @@ fn encrypted_identity_rejects_unsafe_permissions() {
 fn corrupted_encrypted_identity_is_not_replaced() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     let path = store.root().join("alice.com.key");
 
@@ -198,7 +124,7 @@ fn corrupted_encrypted_identity_is_not_replaced() {
     fs::write(&path, &bytes).unwrap();
 
     assert!(matches!(
-        store.load_or_create_encrypted(ADDRESS, PASSPHRASE,),
+        store.load_or_create(ADDRESS, PASSPHRASE,),
         Err(CryptoError::DecryptionFailed)
     ));
 
@@ -209,7 +135,7 @@ fn corrupted_encrypted_identity_is_not_replaced() {
 fn encrypted_identity_is_not_bound_to_wrong_address() {
     let (_temporary, store) = setup();
 
-    store.create_encrypted(ADDRESS, PASSPHRASE).unwrap();
+    store.create(ADDRESS, PASSPHRASE).unwrap();
 
     fs::rename(
         store.root().join("alice.com.key"),
@@ -218,7 +144,7 @@ fn encrypted_identity_is_not_bound_to_wrong_address() {
     .unwrap();
 
     assert!(matches!(
-        store.load_encrypted("bob.com", PASSPHRASE,),
+        store.load("bob.com", PASSPHRASE,),
         Err(CryptoError::DecryptionFailed)
     ));
 }
@@ -243,7 +169,7 @@ fn concurrent_encrypted_initialization_is_consistent() {
             barrier.wait();
 
             store
-                .load_or_create_encrypted(ADDRESS, PASSPHRASE)
+                .load_or_create(ADDRESS, PASSPHRASE)
                 .unwrap()
                 .public_key()
         }));
@@ -266,7 +192,7 @@ fn empty_passphrase_does_not_create_file() {
     let (_temporary, store) = setup();
 
     assert!(matches!(
-        store.create_encrypted(ADDRESS, b""),
+        store.create(ADDRESS, b""),
         Err(CryptoError::EmptyPassphrase)
     ));
 
@@ -289,7 +215,7 @@ fn concurrent_different_passphrases_have_one_winner() {
         workers.push(thread::spawn(move || {
             barrier.wait();
 
-            store.load_or_create_encrypted(ADDRESS, passphrase)
+            store.load_or_create(ADDRESS, passphrase)
         }));
     }
 
@@ -314,4 +240,95 @@ fn concurrent_different_passphrases_have_one_winner() {
     assert_eq!(rejected, 1);
 
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1,);
+}
+
+#[test]
+fn plaintext_identity_is_rejected() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temporary, store) = setup();
+
+    let path = store.root().join("alice.com.key");
+
+    fs::write(&path, [7u8; 32]).unwrap();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(matches!(
+        store.load(ADDRESS, PASSPHRASE),
+        Err(CryptoError::InvalidEncryptedIdentity)
+    ));
+}
+
+#[test]
+fn plaintext_identity_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temporary, store) = setup();
+
+    let path = store.root().join("alice.com.key");
+
+    let original = [7u8; 32];
+
+    fs::write(&path, original).unwrap();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(matches!(
+        store.load_or_create(ADDRESS, PASSPHRASE,),
+        Err(CryptoError::InvalidEncryptedIdentity)
+    ));
+
+    assert_eq!(fs::read(path).unwrap(), original,);
+}
+
+#[test]
+fn missing_identity_returns_false() {
+    let (_temporary, store) = setup();
+
+    assert!(!store.exists(ADDRESS).unwrap());
+}
+
+#[test]
+fn existing_identity_returns_true() {
+    let (_temporary, store) = setup();
+
+    store.create(ADDRESS, PASSPHRASE).unwrap();
+
+    assert!(store.exists(ADDRESS).unwrap());
+}
+
+#[test]
+fn existence_check_rejects_unsafe_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_temporary, store) = setup();
+
+    store.create(ADDRESS, PASSPHRASE).unwrap();
+
+    fs::set_permissions(
+        store.root().join("alice.com.key"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        store.exists(ADDRESS),
+        Err(CryptoError::InvalidFilePermissions)
+    ));
+}
+
+#[test]
+fn existence_check_rejects_symbolic_links() {
+    use std::os::unix::fs::symlink;
+
+    let (_temporary, store) = setup();
+
+    symlink(
+        "/nonexistent-ucs-identity",
+        store.root().join("alice.com.key"),
+    )
+    .unwrap();
+
+    assert!(store.exists(ADDRESS).is_err());
 }

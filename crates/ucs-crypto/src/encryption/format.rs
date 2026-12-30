@@ -63,7 +63,3 @@ impl IdentityHeader {
         Ok(Self { salt, nonce })
     }
 }
-
-pub fn is_encrypted_identity(bytes: &[u8]) -> bool {
-    bytes.starts_with(&MAGIC)
-}

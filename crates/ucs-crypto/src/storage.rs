@@ -7,17 +7,16 @@ use std::{
 use directories::ProjectDirs;
 use zeroize::Zeroizing;
 
-use crate::{CryptoError, CryptoResult, Identity, identity::PRIVATE_KEY_SIZE};
-
-#[cfg(target_os = "linux")]
-mod secure;
+use crate::{
+    CryptoError, CryptoResult, Identity,
+    encryption::{ENCRYPTED_IDENTITY_SIZE, decrypt_identity, encrypt_identity},
+};
 
 #[cfg(target_os = "linux")]
 mod atomic;
 
-mod format;
-
-pub use format::IdentityFormat;
+#[cfg(target_os = "linux")]
+mod secure;
 
 #[derive(Debug, Clone)]
 pub struct IdentityStore {
@@ -55,63 +54,53 @@ impl IdentityStore {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn load(&self, address: &str) -> CryptoResult<Identity> {
-        let bytes = self.read_identity(address)?;
-
-        match format::detect_format(&bytes[..])? {
-            IdentityFormat::Legacy => {
-                let mut seed = Zeroizing::new([0u8; PRIVATE_KEY_SIZE]);
-
-                seed.copy_from_slice(&bytes[..]);
-
-                Ok(Identity::from_bytes(&seed))
-            }
-
-            IdentityFormat::EncryptedV1 => Err(CryptoError::PassphraseRequired),
-        }
-    }
-    #[cfg(target_os = "linux")]
-    pub fn create(&self, address: &str) -> CryptoResult<Identity> {
+    fn read_identity(
+        &self,
+        address: &str,
+    ) -> CryptoResult<Zeroizing<[u8; ENCRYPTED_IDENTITY_SIZE]>> {
         let filename = Self::filename(address)?;
 
         let directory = secure::open_directory(&self.root)?;
 
-        let identity = Identity::generate();
+        let mut file = secure::open_identity(&directory, &filename)?;
 
-        let bytes = Zeroizing::new(identity.private_key_bytes());
+        if file.metadata()?.len() != ENCRYPTED_IDENTITY_SIZE as u64 {
+            return Err(CryptoError::InvalidEncryptedIdentity);
+        }
 
-        atomic::write_identity(&directory, &filename, &bytes[..])?;
+        let mut bytes = Zeroizing::new([0u8; ENCRYPTED_IDENTITY_SIZE]);
 
-        Ok(identity)
-    }
+        file.read_exact(&mut bytes[..])?;
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn load(&self, _address: &str) -> CryptoResult<Identity> {
-        Err(CryptoError::UnsupportedPlatform)
-    }
+        let mut extra = Zeroizing::new([0u8; 1]);
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn create(&self, _address: &str) -> CryptoResult<Identity> {
-        Err(CryptoError::UnsupportedPlatform)
+        if file.read(&mut extra[..])? != 0 {
+            return Err(CryptoError::InvalidEncryptedIdentity);
+        }
+
+        secure::validate_identity_file(&file)?;
+
+        if file.metadata()?.len() != ENCRYPTED_IDENTITY_SIZE as u64 {
+            return Err(CryptoError::InvalidEncryptedIdentity);
+        }
+
+        Ok(bytes)
     }
 
     #[cfg(target_os = "linux")]
-    pub fn load_encrypted(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
-        use crate::encryption::decrypt_identity;
-
+    pub fn load(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
         let bytes = self.read_identity(address)?;
 
-        match format::detect_format(&bytes[..])? {
-            IdentityFormat::Legacy => Err(CryptoError::LegacyIdentity),
+        decrypt_identity(&bytes[..], address, passphrase)
+    }
 
-            IdentityFormat::EncryptedV1 => decrypt_identity(&bytes[..], address, passphrase),
-        }
+    #[cfg(not(target_os = "linux"))]
+    pub fn load(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
+        Err(CryptoError::UnsupportedPlatform)
     }
 
     #[cfg(target_os = "linux")]
-    pub fn create_encrypted(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
-        use crate::encryption::encrypt_identity;
-
+    pub fn create(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
         let filename = Self::filename(address)?;
 
         let directory = secure::open_directory(&self.root)?;
@@ -126,48 +115,19 @@ impl IdentityStore {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn create_encrypted(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
+    pub fn create(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
         Err(CryptoError::UnsupportedPlatform)
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn load_encrypted(&self, _address: &str, _passphrase: &[u8]) -> CryptoResult<Identity> {
-        Err(CryptoError::UnsupportedPlatform)
-    }
-
-    pub fn load_or_create_encrypted(
-        &self,
-        address: &str,
-        passphrase: &[u8],
-    ) -> CryptoResult<Identity> {
-        match self.load_encrypted(address, passphrase) {
+    pub fn load_or_create(&self, address: &str, passphrase: &[u8]) -> CryptoResult<Identity> {
+        match self.load(address, passphrase) {
             Ok(identity) => Ok(identity),
 
             Err(CryptoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                match self.create_encrypted(address, passphrase) {
+                match self.create(address, passphrase) {
                     Ok(identity) => Ok(identity),
 
-                    Err(CryptoError::IdentityAlreadyExists) => {
-                        self.load_encrypted(address, passphrase)
-                    }
-
-                    Err(error) => Err(error),
-                }
-            }
-
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn load_or_create(&self, address: &str) -> CryptoResult<Identity> {
-        match self.load(address) {
-            Ok(identity) => Ok(identity),
-
-            Err(CryptoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                match self.create(address) {
-                    Ok(identity) => Ok(identity),
-
-                    Err(CryptoError::IdentityAlreadyExists) => self.load(address),
+                    Err(CryptoError::IdentityAlreadyExists) => self.load(address, passphrase),
 
                     Err(error) => Err(error),
                 }
@@ -178,49 +138,22 @@ impl IdentityStore {
     }
 
     #[cfg(target_os = "linux")]
-    fn read_identity(&self, address: &str) -> CryptoResult<Zeroizing<Vec<u8>>> {
-        use crate::encryption::ENCRYPTED_IDENTITY_SIZE;
-
+    pub fn exists(&self, address: &str) -> CryptoResult<bool> {
         let filename = Self::filename(address)?;
 
         let directory = secure::open_directory(&self.root)?;
 
-        let mut file = secure::open_identity(&directory, &filename)?;
+        match secure::open_identity(&directory, &filename) {
+            Ok(_) => Ok(true),
 
-        let size = file.metadata()?.len();
+            Err(CryptoError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
 
-        if size == 0 || size > ENCRYPTED_IDENTITY_SIZE as u64 {
-            return Err(CryptoError::InvalidIdentity);
+            Err(error) => Err(error),
         }
-
-        let mut bytes = Zeroizing::new(vec![0u8; size as usize]);
-
-        file.read_exact(&mut bytes[..])?;
-
-        let mut extra = Zeroizing::new([0u8; 1]);
-
-        if file.read(&mut extra[..])? != 0 {
-            return Err(CryptoError::InvalidIdentity);
-        }
-
-        secure::validate_identity_file(&file)?;
-
-        if file.metadata()?.len() != size {
-            return Err(CryptoError::InvalidIdentity);
-        }
-
-        Ok(bytes)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn format(&self, address: &str) -> CryptoResult<IdentityFormat> {
-        let bytes = self.read_identity(address)?;
-
-        format::detect_format(&bytes[..])
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn format(&self, _address: &str) -> CryptoResult<IdentityFormat> {
+    pub fn exists(&self, _address: &str) -> CryptoResult<bool> {
         Err(CryptoError::UnsupportedPlatform)
     }
 }
@@ -229,9 +162,7 @@ impl IdentityStore {
 fn initialize_directory(root: &Path) -> CryptoResult<()> {
     use std::os::unix::fs::DirBuilderExt;
 
-    if let Some(parent) = root.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    if let Some(parent) = root.parent() {
         fs::create_dir_all(parent)?;
     }
 
@@ -256,15 +187,17 @@ fn initialize_directory(_root: &Path) -> CryptoResult<()> {
 }
 
 pub(crate) fn valid_address(address: &str) -> bool {
-    !address.is_empty()
-        && address.len() <= 253
-        && address.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        })
+    if address.is_empty() || address.len() > 253 {
+        return false;
+    }
+
+    address.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
 }
