@@ -13,4 +13,4 @@ UCS is experimental. Do not equate cryptographic primitives with a production se
 | Plugin IPC | Instance token and handshake, capability enforcement | Trust approved code with granted access |
 | Events | Authenticated provenance, ownership checks, owner subscription | No durable event replay |
 
-Run under an unprivileged user on Linux, keep loopback restriction, preserve private keys, use separate test data, and approve only known packages. Do not expose this release to public networks. See [existing security backlog](../security-backlog.md) for outstanding work.
+Run under an unprivileged user on Linux, keep loopback restriction, preserve private keys, use separate test data, and approve only known packages. Do not expose this release to public networks. See [existing security backlog](../../backlog/security-backlog.md) for outstanding work.

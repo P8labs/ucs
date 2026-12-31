@@ -18,8 +18,8 @@ Read [getting started](guides/getting-started.md) first. These guides describe t
 | [Architecture](architecture/overview.md) | Components and data flow |
 | [Plugin runtime](architecture/plugin-runtime.md) | Discovery, sandbox and recovery |
 | [Security model](architecture/security-model.md) | Guarantees and limitations |
-| [Security backlog](security-backlog.md) | Existing development notes |
-| [Synchronization](synchronization.md) | Existing design notes |
+| [Security backlog](../backlog/security-backlog.md) | Existing development notes |
+| [Synchronization](../backlog/synchronization.md) | Existing design notes |
 | [Plugin API](../specs/plugin-api.md) | Existing protocol specification |
 
 Commands assume Bash on Linux/WSL2, a normal user account and a shell opened at the repository root unless noted. Examples use `.ucs-dev` for local test data. Never commit secrets. Examples are source-reviewed, not executed end to end by the documentation author.
