@@ -29,7 +29,8 @@ sudo apt install -y \
     cmake \
     clang \
     openssl \
-    protobuf-compiler
+    protobuf-compiler \
+    bubblewrap
 ```
 
 if you don't have rust installed:
@@ -75,7 +76,7 @@ ucs uses TLS 1.3 with hybrid post-quantum key exchange for native communication.
 
 for local development, we need a certificate authority and a signed relay certificate.
 
-you only need to do this once. if you already have valid certificates from a previous setup, you can skip this section.
+you only need to do this once. if you already have valid certificates from a previous setup, you can skip this section. Do not overwrite existing CA or relay keys.
 
 ### 1. create a certificate directory
 
@@ -204,13 +205,13 @@ don't share or commit your private keys. make sure `.ucs-dev/` is excluded from 
 
 for a local demonstration, you will need three terminals — one for the relay and two for the clients.
 
-make sure all three terminals are opened in the repository root.
+Make sure all three terminals are opened in the repository root. Use a separate public data directory as shown below; personal storage initialization refuses an existing database.
 
 ### terminal 1 — relay
 
 ```sh
-RUST_LOG=info \
 UCS_MODE=public \
+UCS_RELAY_DATA_DIR="$PWD/.ucs-dev/public-relay" \
 UCS_BIND=127.0.0.1:7443 \
 UCS_TLS_CERT="$PWD/.ucs-dev/tls/relay.crt" \
 UCS_TLS_KEY="$PWD/.ucs-dev/tls/relay.key" \
@@ -237,7 +238,9 @@ UCS_TLS_SERVER_NAME=localhost \
 cargo run -p ucs-terminal -- bob.com
 ```
 
-both clients should now be online and connected to the same relay.
+On first launch, each client asks you to create and confirm an identity passphrase (at least 12 bytes). On later launches, unlock the same identity. Keep both identity files and passphrases.
+
+Both clients should now be online and connected to the same relay.
 
 `alice.com` and `bob.com` are example ucs addresses. you don't need to own these domains to try out the current local implementation.
 
@@ -305,7 +308,7 @@ anything that isn't a command is treated as a message when a conversation is act
 | `UCS_MODE` | relay mode, use `public` for native communication |
 | `UCS_TLS_CERT` | path to the relay certificate |
 | `UCS_TLS_KEY` | path to the relay private key |
-| `RUST_LOG` | logging level |
+| `UCS_RELAY_DATA_DIR` | absolute path to the relay database directory |
 
 ### client
 
@@ -342,7 +345,7 @@ start the relay:
 
 ```sh
 UCS_MODE=public \
-RUST_LOG=info \
+UCS_RELAY_DATA_DIR="$PWD/.ucs-dev/public-relay" \
 UCS_TLS_CERT="$PWD/.ucs-dev/tls/relay.crt" \
 UCS_TLS_KEY="$PWD/.ucs-dev/tls/relay.key" \
 ./target/release/ucs-relay
@@ -437,7 +440,7 @@ ucs is still experimental. a few things to keep in mind:
 - only one active native conversation per client is supported.
 - the relay is currently restricted to local development.
 - transport encryption is implemented, but native end-to-end encryption isn't ready yet.
-- persistent address ownership and authentication hardening are still being worked on.
+- the relay registers address/key pairs persistently, but DNS ownership is not verified.
 - external messaging integrations are not available yet.
 
 for now, this setup is meant for development and demonstrating the native communication protocol. don't expose the relay publicly or use it for sensitive conversations yet.
@@ -445,3 +448,5 @@ for now, this setup is meant for development and demonstrating the native commun
 ---
 
 [back to readme](../README.md)
+
+For the personal relay, continue with [personal setup](guides/personal-relay.md). For plugin testing, see [Echo](guides/plugins.md).

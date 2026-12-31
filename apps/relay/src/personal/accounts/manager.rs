@@ -167,6 +167,7 @@ impl AccountManager {
         accounts
     }
 
+    #[cfg(test)]
     pub async fn get_for_plugin(
         &self,
         plugin_id: &str,
